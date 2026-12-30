@@ -26,6 +26,8 @@ class When:
     end_date: str = ""
     rbc_included: list = field(default_factory=list)  # rule-based calendar names ("USE PARENT" allowed)
     rbc_excluded: list = field(default_factory=list)
+    rbc_relation: str = ""                            # "AND" | "OR": how rule-based calendars combine with the job's own days ("" = OR)
+    inactive: bool = False                            # ActivePeriod false: start_date..end_date is the period the job does NOT run
     from_time: str = ""                               # HHMM
     to_time: str = ""                                 # HHMM or ">"
 
@@ -89,14 +91,17 @@ class Job:
     run_as_dummy: bool = False
     on: list = field(default_factory=list)          # [OnStatement]
     notify: list = field(default_factory=list)      # [{"type": "ExecutionTime", ...}]
+    server: str = ""                                # the folder's Control-M server (%%DATACENTER)
     order_method: str = ""                          # inherited from the folder: Automatic | Manual
     flow_after: list = field(default_factory=list)  # job names this job follows in a Flow (same folder unless "F:J")
+    flow_up: list = field(default_factory=list, repr=False, compare=False)   # the same, resolved to the Job objects
+    key_: str = ""                                  # set when folder/name is not unique (same name in two sub-folders)
     source: str = ""                                # "json" | "xml"
     raw: Any = None
 
     @property
     def key(self) -> str:
-        return f"{self.folder}/{self.name}"
+        return self.key_ or f"{self.folder}/{self.name}"
 
 
 @dataclass
@@ -111,6 +116,8 @@ class Folder:
     when: When = field(default_factory=When)
     rbcs: dict = field(default_factory=dict)        # name -> When (folder-level rule-based calendars)
     sub_folders: list = field(default_factory=list)  # paths ["F", "SUB"] for the report
+    on: list = field(default_factory=list)           # [OnStatement] on the folder's own end
+    notify: list = field(default_factory=list)       # [{"type": ...}] on the folder's own end
 
 
 @dataclass
@@ -136,6 +143,7 @@ class Model:
     calendars: dict = field(default_factory=dict)    # name -> Calendar (named + global rule-based)
     warnings: list = field(default_factory=list)
     sources: list = field(default_factory=list)      # input file names
+    referenced: dict = field(default_factory=dict)   # template folder -> the sub-folders that name it (ReferencePath)
 
     def job(self, folder: str, name: str):
         for j in self.jobs:

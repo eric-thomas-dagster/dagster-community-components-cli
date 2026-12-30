@@ -108,7 +108,7 @@ def build_specs(model, pkg: str = "ctm_migrated", timezone: str = "UTC", new_day
         order_pairs, external_waits, retries, pools = [], [], {}, set()
         for j in jobs:
             it = items.get(j.key)
-            sr = specs_for(j.when, calendars=model.calendars, rbcs=model.folders[j.folder].rbcs, new_day=new_day, label=j.name) if not j.when.is_empty() else None
+            sr = specs_for(j.when, calendars=model.calendars, rbcs=model.folders[j.folder].rbcs, new_day=new_day, label=j.name, tz=c.job_tz(j)[0]) if not j.when.is_empty() else None
             deps = c.deps.get(j.key, [])
             ups = [{"job": k, "via": cond, "date": date} for k, cond, date in deps]
             for k, cond, date in deps:
@@ -119,7 +119,8 @@ def build_specs(model, pkg: str = "ctm_migrated", timezone: str = "UTC", new_day
             for key, cond, date in c.ext_deps.get(j.key, []):
                 external_waits.append({"job": j.key, "waits_for_external": key, "condition": cond, "date": date,
                                        "note": "no job in the export adds this condition"})
-            if j.rerun_limit and str(j.rerun_limit.get("times", "")).isdigit():
+            rerun = any(a.kind == "rerun" for st in j.on if st.status != "OK" for a in st.actions)     # a limit alone reruns nothing
+            if rerun and j.rerun_limit and str(j.rerun_limit.get("times", "")).isdigit():
                 retries[j.key] = int(j.rerun_limit["times"])
             for name, qty in j.pools:
                 pools.add(slug(name))
@@ -198,7 +199,7 @@ def build_specs(model, pkg: str = "ctm_migrated", timezone: str = "UTC", new_day
                 "each command, script and SQL text verbatim, or a header line saying `reimplemented` and why",
                 "the derived schedule crons and time zone (expected.schedules); criteria with no cron form are stated in the header",
                 "Control-M resources as pools with the same names (the limits go in the header as `dagster instance concurrency set` commands)",
-                "retries equal to the job's rerun limit",
+                "retries equal to the job's rerun limit (only for a job with a Rerun action)",
                 "connection profiles by name only: never a host, user or password",
             ]),
             ("acceptable_differences", [

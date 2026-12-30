@@ -44,6 +44,7 @@ def test_rule_based_calendars_never_and_unknown_rules():
     _, r = _crons(When(schedule="Never"))
     assert r.manual and not r.specs
     _, r = _crons(When(month_days=["-3"]))
-    assert not r.exact and any("not enforced" in c for c in r.caveats)
+    # every day of the month except the 3rd: no cron says that, so the dates are written out
+    assert [x.cron for x in r.specs] == ["0 0 * * *"] and "2027-01-02" in r.specs[0].only_on_dates and "2027-01-03" not in r.specs[0].only_on_dates
     crons, _ = _crons(When(specific_dates=["03/31", "06/30"], from_time="0100"))
     assert crons == [("0 1 31 3 *", ""), ("0 1 30 6 *", "")]

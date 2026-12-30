@@ -42,7 +42,7 @@ def test_json_job_types_map_to_components(json_project):
     t, a = _asset(p, "fin_eod", "fin_eod__loadgl")
     assert t == "ShellCommandAssetComponent" and a["template_vars"] is True
     assert a["command"] == "/data/fin/bin/load_gl.sh --date {ds_nodash} --prev {prev_ds_nodash}"   # user var + ODATE + CALCDATE
-    assert a["retry_policy_max_retries"] == 2 and a["retry_policy_delay_seconds"] == 300 and a["pool"] == "ctm_glslots"
+    assert "retry_policy_max_retries" not in a and a["pool"] == "ctm_glslots"      # a rerun limit without a Rerun action reruns nothing
     t, a = _asset(p, "fin_eod", "fin_eod__aggregatedaily")
     assert t == "SqlAssetComponent" and a["connection_string_env_var"] == "CTM_CONN_WAREHOUSE_DB" and a["autocommit"] is True
     t, a = _asset(p, "fin_eod", "fin_eod__reconcilebalances")
@@ -76,7 +76,7 @@ def test_schedules_follow_the_folder_days_and_cross_folder_waits_become_rules(js
     assert not [d for d in _docs(p, "fin_recovery") if "schedule_name" in d["attributes"]]   # manual folder
     rules = _docs(p, "ctm_conditions")[1]["attributes"]["rules"]
     cube = next(r for r in rules if "buildriskcube" in r["selection"])
-    assert cube["cron"] == "0 21 * * 1,2,3,4,5" and cube["ignore_selection"] == 'key:"ctm_condition/market_data_ready"'
+    assert cube["cron_and_all_deps_updated"] == "0 21 * * 1,2,3,4,5" and cube["ignore_selection"] == 'key:"ctm_condition/market_data_ready"'
     ext = _docs(p, "ctm_conditions")[0]["attributes"]["assets"]
     assert [e["key"] for e in ext] == ["ctm_condition/market_data_ready"]
 
@@ -85,7 +85,7 @@ def test_on_do_actions_become_event_automations(json_project):
     autos = [d["attributes"] for d in _docs(json_project, "ctm_actions")]
     restore = next(a for a in autos if a["then"][0]["type"] == "materialize")
     assert restore["then"][0]["asset_keys"] == ["fin_recovery__restorelastreport"]
-    assert restore["when"][0] == {"type": "step_error", "step_key_pattern": "^fin_reporting__publishreport$", "only_final_failures": True}
+    assert restore["when"][0] == {"type": "step_error", "asset_keys": ["fin_reporting__publishreport"], "only_final_failures": True, "skip_past_events": True}
     ok_mail = next(a for a in autos if a["when"][0]["type"] == "asset_materialized")
     assert ok_mail["then"][0]["to"] == ["risk-team@example.com"] and ok_mail["when"][0]["asset_keys"] == ["fin_reporting__publishreport"]
     assert all(a["default_status"] == "STOPPED" for a in autos)
@@ -183,9 +183,9 @@ def test_fields_adopted_from_0_10_232(tmp_path):
                       "Parameters": [{"schema": "SALES"}, {"run_date": "%%$ODATE"}]},
               "Out": {"Type": "Job:Command", "Command": "run.sh %%$CALCDATE %%$DATE -2 try %%RUNCOUNT",
                       "IfWarn": {"Type": "If:Output", "Code": "*WARNING*", "Ok": {"Type": "Action:SetToOK"}}},
-              "Watch": {"Type": "Job:FileWatcher:Create", "Path": "/in/feed_%%$ODATE.csv", "MinimalAge": "5Min", "MaximalAge": "1D"},
+              "Watch": {"Type": "Job:FileWatcher:Create", "Path": "/in/feed_%%$ODATE..csv", "MinimalAge": "5Min", "MaximalAge": "1D"},
               "Ship": {"Type": "Job:FileTransfer", "ConnectionProfileSrc": "FS", "ConnectionProfileDest": "FS",
-                       "FileTransfers": [{"Src": "/out/a_%%$ODATE.txt", "Dest": "/sent/a.txt", "TransferType": "Ascii",
+                       "FileTransfers": [{"Src": "/out/a_%%$ODATE..txt", "Dest": "/sent/a.txt", "TransferType": "Ascii",
                                           "PreCommandSrc": "mkdir -p /sent", "PostCommandDest": "chmod 640 /sent/a.txt"}]},
               "Spark": {"Type": "Job:Hadoop:Spark:Python", "ConnectionProfile": "HD", "SparkScript": "/apps/x.py",
                         "PreCommands": {"FailJobOnCommandFailure": True, "Commands": [{"rm": "-r -f /out/%%$ODATE"}]}},

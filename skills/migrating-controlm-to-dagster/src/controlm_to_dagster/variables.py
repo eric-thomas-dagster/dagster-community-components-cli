@@ -11,7 +11,7 @@
 * %%$CALCDATE %%$ODATE ±N becomes `{ds_nodash:±Nd}` (%%$DATE base: `{ts:±Nd:%Y%m%d}`); %%RUNCOUNT becomes `{try_number}` (1-based attempt of the step in the
   run) and %%RERUN_OCCUR / %%TOTAL_RERUN_OCCUR `{retry_number}` (registry >= 0.10.232). Control-M counts runs of the order,
   manual reruns included; Dagster counts attempts of the step in one run (noted on the job).
-* Variables with no run-time equivalent (%%AVG_TIME, %%NODEID, other functions) are reported; in a shell command they
+* Variables with no run-time equivalent (%%AVG_TIME, %%COMPSTAT, other functions) are reported; in a shell command they
   become a loud `CTM-CAVEAT` failure.
 """
 
@@ -22,17 +22,18 @@ SYSTEM = {
     "ODAY": "{ds:%d}", "OWDAY": "{ds:%w}", "OJULDAY": "{ds:%j}",
     # current-date variables: the same tick date in Dagster (Control-M: the date the job actually runs)
     "DATE": "{ts:%y%m%d}", "$DATE": "{ts:%Y%m%d}", "YEAR": "{ts:%y}", "$YEAR": "{ts:%Y}", "MONTH": "{ts:%m}",
-    "DAY": "{ts:%d}", "WDAY": "{ts:%w}", "TIME": "{ts:%H%M%S}", "JULDAY": "{ts:%j}",
+    "DAY": "{ts:%d}", "WDAY": "{ts:%w}", "TIME": "{ts:%H%M%S}", "JULDAY": "{ts:%j}", "MONNAM": "{ts:%b}",
     "RDATE": "{ts:%y%m%d}", "$RDATE": "{ts:%Y%m%d}",
     "ORDERID": "{run_id}",
     "RUNCOUNT": "{try_number}", "RERUN_OCCUR": "{retry_number}", "TOTAL_RERUN_OCCUR": "{retry_number}",
 }
 COUNTERS = {"RUNCOUNT", "RERUN_OCCUR", "TOTAL_RERUN_OCCUR"}
-CURRENT_DATE_VARS = {"DATE", "$DATE", "YEAR", "$YEAR", "MONTH", "DAY", "WDAY", "TIME", "JULDAY", "RDATE", "$RDATE"}
-NO_EQUIVALENT = {"AVG_TIME", "SD_TIME", "NODEID", "CYCLIC", "OWNER",
+CURRENT_DATE_VARS = {"DATE", "$DATE", "YEAR", "$YEAR", "MONTH", "DAY", "WDAY", "TIME", "JULDAY", "MONNAM", "RDATE", "$RDATE"}
+NO_EQUIVALENT = {"SUBSTR", "COMPSTAT", "DATACENTER", "AVG_TIME", "SD_TIME", "NODEID", "CYCLIC", "OWNER",
                  "BLANK", "TIMEZONE", "GROUP_ORDID", "NEXT", "PREV", "$NEXT", "$PREV", "CALCDATE"}
 
 VAR_RE = re.compile(r"%%(\\\\[A-Za-z0-9_#@$]+\\[A-Za-z0-9_#@$]+|\\[A-Za-z0-9_#@$]+|\$?[A-Za-z_][A-Za-z0-9_#@]*)")
+SUBSTR_RE = re.compile(r"%%SUBSTR\s+(%%\$?[A-Za-z_][A-Za-z0-9_#@]*|[^\s%]+)\s+(\d+)\s+(\d+)", re.I)
 CALC_RE = re.compile(r"%%\$CALCDATE\s+%%\$(ODATE|DATE)\s+([+-]?\d+)")
 
 
@@ -48,6 +49,33 @@ class Rendered:
         self.unresolved = []           # names with no equivalent
         self.notes = []
         self.odate = False
+
+
+DOT = "\x01"                            # the concatenation dot of `%%A.txt`, kept apart until the variables are filled in
+
+
+def _join_dots(s):
+    """`%%A.txt`: the dot after a variable name only joins it to the text; `%%A..txt` keeps one dot; `%%.` is nothing."""
+    s = s.replace("%%.", DOT)
+    return VAR_RE.sub(lambda m: m.group(0) + (DOT if s[m.end():m.end() + 1] == "." else ""), s).replace(DOT + ".", DOT)
+
+
+def _fill(s, job):
+    for _ in range(10):                       # user variables may refer to each other
+        s2 = VAR_RE.sub(lambda m: _join_dots(str(job.variables[m.group(1)])) if m.group(1) in job.variables else m.group(0), s)
+        if s2 == s:
+            break
+        s = s2
+    return s
+
+
+def expand_user(text, job):
+    """Fill in the variables the job (or its folders) defines, for names such as conditions."""
+    s = str(text or "")
+    if "%%" not in s:
+        return s
+    s = _fill(_join_dots(s), job)
+    return s.replace(DOT, "%%." if "%%" in s else "")
 
 
 def render(text: str, job, *, shell: bool) -> Rendered:
@@ -71,24 +99,35 @@ def render(text: str, job, *, shell: bool) -> Rendered:
         return "{ds_nodash:%+dd}" % n
 
     s = CALC_RE.sub(calc, s)
-    for _ in range(10):                       # user variables may refer to each other
-        changed = False
+    s = _join_dots(s)
+    s = _fill(s, job)
+    s = CALC_RE.sub(calc, s)              # a user variable may hold a date expression
 
-        def user(mt):
-            nonlocal changed
-            name = mt.group(1)
-            if name in job.variables:
-                changed = True
-                return job.variables[name]
-            return mt.group(0)
-
-        s2 = VAR_RE.sub(user, s)
-        if s2 == s:
-            break
-        s = s2
-        if not changed:
-            break
-    s = s.replace("%%.", "")
+    def substr(mt):
+        """%%SUBSTR <value> <start> <length>: cut fixed text now; for a date, pick the parts of its format."""
+        value, start, size = VAR_RE.sub(system, mt.group(1)), int(mt.group(2)) - 1, int(mt.group(3))
+        if not re.search(r"%%|\{", value) and start >= 0:
+            return value[start:start + size]
+        tok = re.match(r"^\{(ds_nodash|ds|ts)(?::([^}]*))?\}$", value)
+        parts = re.findall(r"%.", {"ds_nodash": "%Y%m%d"}.get(tok.group(1), tok.group(2) or "")) if tok else []
+        width, cells = {"%Y": 4, "%j": 3, "%w": 1}, []
+        for p in parts:
+            cells += [("%y", 2), ("%y", 1)] if p == "%y" else [(p, i) for i in range(width.get(p, 2), 0, -1)]
+        cut, out = cells[start:start + size], ""
+        while cut:                                   # whole parts only; the last two digits of a year are %y
+            p, left = cut[0]
+            whole = width.get(p, 2)
+            if left == whole and len(cut) >= whole:
+                out, cut = out + p, cut[whole:]
+            elif p == "%Y" and left == 2 and len(cut) >= 2:
+                out, cut = out + "%y", cut[2:]
+            else:
+                out = ""
+                break
+        if out:
+            r.template = True
+            return "{" + ("ts" if tok.group(1) == "ts" else "ds") + ":" + out + "}"
+        return "%%SUBSTR"                            # the pass over the variables reports it
 
     def system(mt):
         name = mt.group(1)
@@ -99,6 +138,14 @@ def render(text: str, job, *, shell: bool) -> Rendered:
             return job.application
         if upper in ("GROUP", "APPLGROUP", "SUBAPPLIC"):
             return job.sub_application
+        if upper in ("SCHEDTAB", "SCHEDTABLE", "FOLDER"):
+            return job.folder
+        if upper == "NODEID" and job.host:
+            return job.host
+        if upper == "OWNER" and job.run_as:
+            return job.run_as
+        if upper == "DATACENTER" and getattr(job, "server", ""):
+            return job.server
         if upper in SYSTEM:
             r.template = True
             if upper in COUNTERS:
@@ -121,6 +168,6 @@ def render(text: str, job, *, shell: bool) -> Rendered:
         r.unresolved.append(f"%%{name}")
         return mt.group(0)
 
-    s = VAR_RE.sub(system, s)
-    r.text = s
+    s = SUBSTR_RE.sub(substr, s)
+    r.text = VAR_RE.sub(system, s).replace(DOT, "")
     return r

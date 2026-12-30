@@ -25,14 +25,16 @@ from . import schedule as sch
 from .model import Job, Model
 from .variables import render
 
-MIN_REGISTRY = "0.10.237"
+MIN_REGISTRY = "0.10.328"
 DRY = "{{ env.CTM_DRY_RUN == '1' }}"
 # notes that describe a faithful conversion (they do not make the job a caveat)
 INFO_NOTES = ("runs on the Dagster code location", "ODATE variables", "%%", "runs the SAP job over RFC",
               "the watched path is rendered at run time", "transfer paths are rendered at run time",
               "source credentials are read at run time", "destination credentials are read at run time",
               "SQL script parameters", "On output pattern -> Set-To-OK", "exit codes ", "MinimalAge", "MaximalAge",
-              "Control-M resources held through resource_gate", "runs on Control-M agent host", "daily partitions")
+              "Control-M resources held through resource_gate", "runs on Control-M agent host", "daily partitions",
+              "a rerun limit and no rerun action", "a Rerun action and no rerun limit", "every other run is skipped",
+              "exit code triggers", "On ANY:", "file transfer")
 SHELL_TYPES = ("command", "script", "embedded", "hdfs")
 # every job type whose component has resource_gate: shell_command_asset / sql_asset (0.10.234), ssh_asset, wait_until_asset,
 # object_store_copy_asset, spark_submit_asset (0.10.235), and sap_job_trigger_asset (0.10.236, SAP jobs exported as
@@ -41,6 +43,23 @@ GATE_TYPES = SHELL_TYPES + ("sql_script", "stored_procedure", "embedded_query", 
                             "file_transfer", "spark")
 GATE_KEY = "ctm_resource_gate"
 FIELDS = json.loads((Path(__file__).parent / "registry_fields.json").read_text(encoding="utf-8"))
+
+# part of a plug-in's job type -> the library component that runs that kind of job without Control-M
+PLUGIN_COMPONENTS = [
+    ("databricks", "deferred_external_job with backend databricks"), ("dbt", "deferred_external_job with backend dbt_cloud, or dbt_command_asset for dbt Core"),
+    ("snowflake", "deferred_external_job with backend snowflake, or sql_asset"), ("stepfunction", "deferred_external_job with backend step_functions"),
+    ("glue", "deferred_external_job with backend glue_job"), ("batch", "deferred_external_job with backend aws_batch, or azure_batch_task_asset"),
+    ("bigquery", "deferred_external_job with backend bigquery"), ("redshift", "deferred_external_job with backend redshift_data"),
+    ("kubernetes", "deferred_external_job with backend kubernetes_job, or k8s_job_asset"), ("lambda", "lambda_invoke_asset"),
+    ("informatica", "informatica_workspace or informatica_powercenter_workspace"), ("datafactory", "azure_data_factory"), ("adf", "azure_data_factory"),
+    ("synapse", "azure_synapse"), ("dataflow", "google_dataflow"), ("dataproc", "dataproc_job_asset"), ("cloudfunction", "cloud_functions_invoke_asset"),
+    ("fivetran", "fivetran_assets"), ("airbyte", "airbyte_assets"), ("talend", "talend_cloud_workspace"), ("tableau", "tableau_assets"),
+    ("powerbi", "enriched_powerbi_workspace"), ("matillion", "matillion_run_asset"), ("qlik", "qlik_cloud_app_reload"), ("jenkins", "jenkins_integration"),
+    ("airflow", "airflow_trigger_job"), ("uipath", "uipath_orchestrator_integration"), ("terraform", "terraform_asset"), ("webservice", "http_external_asset"),
+]
+
+_SMTP = OrderedDict([("smtp_host_env_var", "SMTP_HOST"), ("smtp_port_env_var", "SMTP_PORT"), ("smtp_user_env_var", "SMTP_USER"),
+                     ("smtp_password_env_var", "SMTP_PASSWORD"), ("from_addr", "{{ env.CTM_MAIL_FROM or 'dagster@localhost' }}")])
 
 CONVERTED, CAVEAT, STUB, BRIDGED, REMOVED, MANUAL = "converted", "converted with caveats", "stub", "bridged", "removed", "converted (manual)"
 
@@ -124,6 +143,7 @@ class Converter:
         self.items = {}            # job key -> Item
         self.deps = defaultdict(list)       # job key -> [(upstream job key, condition, date)]
         self.ext_deps = defaultdict(list)   # job key -> [(external asset key, condition, date)]
+        self.run_alone = set()               # (started job key, trigger job key): the action names one job, so nothing after it is ordered
         self.fail_paths = defaultdict(list)  # job key -> [(trigger job key, status, what)]
         self.docs = defaultdict(list)       # file -> [_Doc]
         self.rules = []                      # applicator rules
@@ -132,6 +152,13 @@ class Converter:
         self.externals = OrderedDict()       # external asset key -> description
         self.mode = {}                       # job key -> scheduled | automation | manual | cyclic | event | removed
         self.attrs_by_asset = {}
+        self.n_cyclic = defaultdict(int)     # asset -> cyclic schedules written
+        self.first_step = {}                 # job key -> attributes of its first asset, when it became several (transfers)
+        self._bucket = {}
+        self.also_fail = defaultdict(list)   # job key -> [(trigger job key, what)]: runs after the adder ends OK (deps) or NOTOK (event)
+        self.any_of = set()                  # job keys whose one condition several jobs add: any of them is enough
+        self.folder_job = {}                 # folder -> the job names of its schedules
+        self.late = []                       # (job, what, seconds, destination, message): run-time notifications
         self.gates = defaultdict(list)       # job key -> time-gate asset names             # asset name -> its component attributes (to add time gates)
 
     # ---------------------------------------------------------------------------------------------------- helpers
@@ -182,25 +209,36 @@ class Converter:
             for st in j.on:
                 for a in st.actions:
                     if a.kind == "add_cond" and a.fields.get("Event"):
-                        if st.status in ("OK",):
+                        if st.status in ("OK", "ANY"):
                             producers[a.fields["Event"]].append(j.key)
-                        else:
+                        if st.status != "OK":
                             fail_producers[a.fields["Event"]].append((j.key, st.status or st.output or "status"))
         by_name = {}
         for j in self.m.jobs:
             by_name.setdefault((j.folder, j.name), j)
         for j in self.m.jobs:
+            for up in j.flow_up:
+                self.deps[j.key].append((up.key, f"Flow {up.name} -> {j.name}", "ODAT"))
+            direct = {u.name for u in j.flow_up}
             for prev in j.flow_after:
+                if prev in direct:
+                    continue
                 f, n = (prev.split(":", 1) if ":" in prev else (j.folder, prev))
                 up = by_name.get((f, n))
                 if up:
                     self.deps[j.key].append((up.key, f"Flow {n} -> {j.name}", "ODAT"))
             for c in j.wait_for:
-                ups = [k for k in producers.get(c.name, []) if k != j.key]
+                ups = list(dict.fromkeys(k for k in producers.get(c.name, []) if k != j.key))
+                for k, st in fail_producers.get(c.name, []):
+                    if k in ups and k != j.key:
+                        self.also_fail[j.key].append((k, f"condition {c.name}"))
                 if ups:
                     for k in ups:
                         self.deps[j.key].append((k, c.name, c.date))
-                    if len(ups) > 1:
+                    if len(ups) > 1 and len(j.wait_for) == 1 and not j.flow_after:
+                        self.any_of.add(j.key)
+                        self.items_note(j, f"condition {c.name!r} is added by {len(ups)} jobs ({', '.join(ups)}): any one of them starts it, as in Control-M")
+                    elif len(ups) > 1:
                         self.items_note(j, f"condition {c.name!r} is added by {len(ups)} jobs ({', '.join(ups)}); Control-M needs any one, Dagster waits for all")
                 elif c.name in fail_producers:
                     for k, st in fail_producers[c.name]:
@@ -219,9 +257,40 @@ class Converter:
                     if not targets:
                         self.items_note(j, f"{a.fields.get('_type')} orders {folder}/{jobname or '*'}, which is not in the export (not converted)")
                     for t in targets:
-                        if not jobname and any(self._in_folder_dep(t, o) for o in targets):
+                        if not jobname and self._in_folder_dep(t, targets):
                             continue            # forcing a folder: start from its first jobs, the rest follow by dependency
+                        if jobname:
+                            self.run_alone.add((t.key, j.key))
                         self.fail_paths[t.key].append((j.key, st.status or st.output or "status", f"{a.fields.get('_type')} of {j.name}"))
+
+    def break_loops(self):
+        """Conditions and Flow may form a circle (a chain that starts itself again); an asset graph cannot. The wait that
+        closes the circle is dropped, so one run is one lap."""
+        down = defaultdict(list)
+        for k, ups in self.deps.items():
+            for up, _, _ in ups:
+                down[up].append(k)
+        keys = [j.key for j in self.m.jobs]
+        state, by_key = {}, {j.key: j for j in self.m.jobs}
+        for root in sorted(keys, key=lambda k: (bool(self.deps.get(k)), keys.index(k))):
+            if state.get(root):
+                continue
+            stack = [(root, iter(list(down[root])))]
+            state[root] = 1
+            while stack:
+                k, it = stack[-1]
+                nxt = next(it, None)
+                if nxt is None:
+                    state[k] = 2
+                    stack.pop()
+                elif state.get(nxt) == 1:
+                    self.deps[nxt] = [d for d in self.deps[nxt] if d[0] != k]
+                    self.items_note(by_key[nxt], f"{k} starts this job again when it ends, which closes a loop: that wait is dropped, so one run is one lap "
+                                                 "and the next lap starts with the schedule, not when the last one ends")
+                    self.items[nxt].status = CAVEAT
+                elif not state.get(nxt):
+                    state[nxt] = 1
+                    stack.append((nxt, iter(list(down[nxt]))))
 
     def _in_folder_dep(self, t, others):
         keys = {o.key for o in others}
@@ -253,15 +322,22 @@ class Converter:
 
     # ---------------------------------------------------------------------------------------------------- jobs
     def name_assets(self):
+        same = defaultdict(int)
+        for j in self.m.jobs:
+            same[f"{slug(j.folder)}__{slug(j.name)}"] += 1
         seen = set()
         for j in self.m.jobs:
             if j.key in self.asset:
                 continue
             base = f"{slug(j.folder)}__{slug(j.name)}"
-            if base in seen:
+            if same[base] > 1:               # every one of them uses its whole path, so no name depends on the file's order
                 base = f"{slug('_'.join(j.path))}__{slug(j.name)}"
-            seen.add(base)
-            self.asset[j.key] = base
+            name, n = base, 1
+            while name in seen:
+                n += 1
+                name = f"{base}_{n}"
+            seen.add(name)
+            self.asset[j.key] = name
 
     def upstream_assets(self, j):
         ups = []
@@ -312,6 +388,9 @@ class Converter:
             common["resource_gate"] = self.gate_for[j.key]
         retry = self.retry_for(j, it)
         common.update(retry)
+        keep = str((j.raw or {}).get("DaysKeepActive") or (j.raw or {}).get("MAXWAIT") or "0")
+        if keep.lstrip("0"):
+            it.notes.append(f"days kept waiting {keep} (MAXWAIT / DaysKeepActive): Control-M drops the order after that; a wait here does not expire")
         window = self.window_for(j, tz, it)
         common.update(window)
         fresh = self.freshness_for(j, it)
@@ -453,8 +532,8 @@ class Converter:
                     extra["continue_on_failure"] = True
                     extra["failure_check"] = "warn"
                     it.notes.append("On NOTOK Set-To-OK: the asset still materializes after a failure (continue_on_failure) and a WARN asset check records it")
-                elif re.match(r"^\d+$", st.status or ""):
-                    codes.append(int(st.status))
+                elif _codes(st.status):
+                    codes.extend(_codes(st.status))
                 elif st.output:
                     patterns_ok.append(_glob_to_re(st.output))
                 elif st.status:
@@ -468,14 +547,40 @@ class Converter:
                     it.status = CAVEAT
         if codes:
             extra["success_exit_codes"] = sorted(set(codes))
-            it.notes.append(f"exit codes {sorted(set(codes))} are a success (On <code> Set-To-OK)")
+            shown = sorted(set(codes)) if len(set(codes)) < 12 else f"{min(codes)}-{max(codes)}"
+            it.notes.append(f"exit codes {shown} are a success (On <code> Set-To-OK)")
         if patterns_ok:
             extra["succeed_on_output_pattern"] = "|".join(patterns_ok)
             it.notes.append("On output pattern -> Set-To-OK: succeed_on_output_pattern (a match makes a nonzero exit a success)")
+        until = self.until(j)
+        if until:
+            # a job that repeats until its output says it is done: one start that tries again
+            patterns_fail = [r"(?s)\A(?!.*(?:" + until + "))"]
+            extra["retry_policy_max_retries"], extra["retry_policy_delay_seconds"] = self._until_tries(j)
+            it.notes.append(f"repeats until its output shows {until!r}: one start that fails while the text is missing and tries again "
+                            f"{extra['retry_policy_max_retries']} times, {extra['retry_policy_delay_seconds']} s apart; after the last try it fails")
         if patterns_fail:
             extra["fail_on_output_pattern"] = "|".join(patterns_fail)
             it.notes.append("On output pattern -> Set-To-NOTOK: fail_on_output_pattern")
         return extra
+
+    def until(self, j):
+        """The output text that ends a cyclic job (`StopCyclicRun`), as a regular expression; "" when there is none."""
+        if not j.cyclic or j.type not in SHELL_TYPES or self._ssh(j):
+            return ""
+        return "|".join(_glob_to_re(st.output).removeprefix(".*").removesuffix(".*") for st in j.on if st.output and any(a.kind == "stop_cyclic" for a in st.actions))
+
+    def _until_tries(self, j):
+        c = j.cyclic
+        every = int(c["every"]) if str(c.get("every", "")).isdigit() else 5
+        secs = every * {"h": 3600, "d": 86400}.get(str(c.get("units", "Minutes")).lower()[:1], 60)
+        times = str(c.get("times", "0"))
+        if times.isdigit() and int(times) > 0:
+            return max(int(times) - 1, 1), secs
+        fh, fm = sch.hhmm(j.when.from_time, self.new_day)
+        th, tm = sch.hhmm(j.when.to_time) if j.when.to_time and j.when.to_time != ">" else (24, 0)
+        span = ((th * 60 + tm) - (fh * 60 + fm)) * 60
+        return max((span if span > 0 else span + 86400) // secs, 1), secs
 
     # -- stubs ------------------------------------------------------------------------------------------------
     def stub(self, j, it, common, out, reason, source_text=None):
@@ -602,47 +707,107 @@ class Converter:
         self.finish(it)
 
     # -- file transfer -----------------------------------------------------------------------------------------
-    def _url(self, prof_name, path, it, side):
+    def _url(self, prof_name, path, it, side, host=None):
+        """-> (url, credential env vars and options, reason it cannot be written)"""
         p = self.m.profiles.get(prof_name)
-        if p is None:
+        envp = "CTM_CP_" + re.sub(r"[^A-Za-z0-9]", "_", prof_name or side).upper()
+        if p is None and host is None:
             return None, None, f"connection profile {prof_name!r} is not in the export"
-        t = p.type.lower()
-        envp = "CTM_CP_" + re.sub(r"[^A-Za-z0-9]", "_", prof_name).upper()
+        if p is None:                                    # DEFTABLE: the job names its two hosts itself
+            if host.strip("<>").lower() in ("", "local", "localhost"):
+                return path, None, None
+            t = ":sftp"
+            it.notes.append(f"{side} host {host}: the protocol is in connection profile {prof_name!r}, which the export does not hold; SFTP is assumed")
+            it.status = CAVEAT
+        else:
+            t, host = p.type.lower(), p.fields.get("HostName") or p.fields.get("Host") or ""
         if t.endswith(":local"):
             return path, None, None
-        if t.endswith(":sftp") or t.endswith(":ftp") or t.endswith(":ftps"):
+
+        def creds(pairs):
+            opts = OrderedDict()
+            for key, suffix, what in pairs:
+                self.r.env[f"{envp}_{suffix}"] = f"{what} for connection profile {prof_name}"
+                opts[key] = f"{envp}_{suffix}"
+            it.notes.append(f"{side} credentials are read at run time from {' / '.join(opts.values())} (*_storage_options_env_vars)")
+            return opts
+
+        if t.endswith((":sftp", ":ftp", ":ftps")):
             scheme = "sftp" if t.endswith(":sftp") else "ftp"
-            host = p.fields.get("HostName", "")
-            port = p.fields.get("Port", "")
-            self.r.env[f"{envp}_USER"] = f"user for connection profile {prof_name}"
-            self.r.env[f"{envp}_PASSWORD"] = f"password for connection profile {prof_name}"
-            opts = OrderedDict([("username", envp + "_USER"), ("password", envp + "_PASSWORD")])
-            if port:
+            opts = creds([("username", "USER", "user"), ("password", "PASSWORD", "password")])
+            port = str((p.fields.get("Port") if p else "") or "")
+            if port.isdigit():
                 opts["port"] = int(port)
-            it.notes.append(f"{side} credentials are read at run time from {envp}_USER / {envp}_PASSWORD (*_storage_options_env_vars)")
+            if not path.startswith("/"):
+                it.notes.append(f"{side} path {path!r} is relative to the login folder in Control-M; here it starts at the root: put the login folder in front of it")
+                it.status = CAVEAT
+            if t.endswith(":ftps"):
+                it.notes.append(f"{side}: FTPS profile; ftp:// copies without TLS: check it before you use it")
+                it.status = CAVEAT
             return f"{scheme}://{host}{'' if path.startswith('/') else '/'}{path}", opts, None
-        if ":s3" in t or "amazon" in t:
-            return None, None, f"S3 connection profile {prof_name!r}: bucket handling not converted"
+        cloud = ("s3", "BucketName", (("key", "KEY", "access key id"), ("secret", "SECRET", "secret access key"))) if (":s3" in t or "amazon" in t) else \
+            ("az", "ContainerName", (("account_name", "ACCOUNT", "storage account"), ("account_key", "KEY", "storage account key"))) if "azure" in t else \
+            ("gs", "BucketName", (("token", "TOKEN", "service account key file"),)) if (":gcs" in t or "google" in t) else None
+        if cloud:
+            bucket = p.fields.get(cloud[1]) or p.fields.get("Bucket") or p.fields.get("Container") or self._bucket.get(side, "")
+            full = "/".join(x for x in (bucket.strip("/"), path.strip("/")) if x)
+            if not bucket:
+                it.notes.append(f"{side}: no {cloud[1]} in the export, so the first part of {path!r} is read as the bucket")
+                it.status = CAVEAT
+            return f"{cloud[0]}://{full}", creds(cloud[2]), None
         return None, None, f"connection profile type {p.type!r} is not converted"
 
     def c_transfer(self, j, it, common, out):
+        """One asset per transfer entry, in entry order: `<asset>__1`, `__2` ... and the job's own asset last."""
         f = j.fields
         transfers = f.get("FileTransfers", []) or []
-        if not transfers or len(transfers) > 1:
-            return self.stub(j, it, common, out, f"{len(transfers)} transfers in one job: object_store_copy_asset copies one source per asset")
-        t = transfers[0]
-        src_p, dst_p = f.get("ConnectionProfileSrc", ""), f.get("ConnectionProfileDest", "")
-        src, dst = str(t.get("Src", "")), str(t.get("Dest", ""))
-        if str(t.get("TransferOption", "SrcToDest")).lower() == "desttosrc":
-            src_p, dst_p, src, dst = dst_p, src_p, dst, src
+        if not transfers:
+            return self.stub(j, it, common, out, "a file transfer with no FileTransfers entry")
+        name, deps, built = self.asset[j.key], common.get("deps"), []
+        self._bucket = {"source": str(f.get("S3BucketNameSrc") or f.get("S3BucketName") or f.get("AzureContainerNameSrc") or ""),
+                        "destination": str(f.get("S3BucketNameDest") or f.get("S3BucketName") or f.get("AzureContainerNameDest") or "")}
+        for i, t in enumerate(transfers, 1):
+            last = i == len(transfers)
+            own = name if last else f"{name}__{i}"
+            docs, err = self._one_transfer(j, it, common, t, own, deps)
+            if err:
+                return self.stub(j, it, common, out, err if len(transfers) == 1 else f"transfer {i}: {err}")
+            built += docs
+            if not last:
+                deps = [own]
+        for typ, attrs in built:
+            nm = attrs["asset_name"]
+            if nm != name:
+                self.gates[j.key].append(nm)
+            self.put(it if nm == name else Item("job", nm), typ, attrs, out)
+        if len(transfers) > 1:
+            it.notes.append(f"file transfer entries: {len(transfers)}, one asset each, in order ({name}__1 ... {name}); a failed one stops the ones after it")
+        it.component = "ObjectStoreCopyAssetComponent"
+        self.first_step[j.key] = built[0][1]
+        self.finish(it)
+
+    def _one_transfer(self, j, it, common, t, name, deps):
+        f, docs = j.fields, []
+        hosts = f.get("_hosts") or (None, None)
+        sides = [(f.get("ConnectionProfileSrc", ""), str(t.get("Src", "")), hosts[0]), (f.get("ConnectionProfileDest", ""), str(t.get("Dest", "")), hosts[1])]
+        option = str(t.get("TransferOption", "SrcToDest")).lower()
+        if option.startswith("desttosrc"):
+            sides.reverse()
+        (src_p, src, src_h), (dst_p, dst, dst_h) = sides
         rs, rd = render(src, j, shell=False), render(dst, j, shell=False)
         if rs.unresolved or rd.unresolved:
-            return self.stub(j, it, common, out, f"transfer paths use variables with no equivalent: {sorted(set(rs.unresolved + rd.unresolved))}")
-        su, so, err1 = self._url(src_p, rs.text, it, "source")
-        du, do, err2 = self._url(dst_p, rd.text, it, "destination")
+            return None, f"transfer paths use variables with no equivalent: {sorted(set(rs.unresolved + rd.unresolved))}"
+        su, so, err1 = self._url(src_p, rs.text, it, "source", src_h)
+        du, do, err2 = self._url(dst_p, rd.text, it, "destination", dst_h)
         if err1 or err2:
-            return self.stub(j, it, common, out, err1 or err2)
-        attrs = OrderedDict([("asset_name", self.asset[j.key])])
+            return None, err1 or err2
+        if option.endswith("filewatcher"):
+            w = self._transfer_wait(j, it, t, name, su, so, rs, common, deps)
+            if w is None:
+                return None, f"{t.get('TransferOption')} waits for a file on {su.split(':')[0]}, which wait_until_asset cannot watch"
+            docs.append(("WaitUntilAssetComponent", w))
+            deps = [w["asset_name"]]
+        attrs = OrderedDict([("asset_name", name)])
         if any(ch in su for ch in "*?"):
             base, pat = su.rsplit("/", 1)
             attrs["source_url"], attrs["dest_url"], attrs["wildcard"] = base, du.rsplit("/", 1)[0] if any(ch in du for ch in "*?") else du, pat
@@ -651,18 +816,24 @@ class Converter:
         if rs.template or rd.template:
             attrs["template_vars"] = True
             it.notes.append("transfer paths are rendered at run time (template_vars): ODATE is the run's logical date")
-        if so:
-            attrs["source_storage_options"] = {k: v for k, v in so.items() if k == "port"} or None
-            attrs["source_storage_options_env_vars"] = {k: v for k, v in so.items() if k != "port"}
-        if do:
-            attrs["dest_storage_options"] = {k: v for k, v in do.items() if k == "port"} or None
-            attrs["dest_storage_options_env_vars"] = {k: v for k, v in do.items() if k != "port"}
+        for side, opts in (("source", so), ("dest", do)):
+            if opts:
+                attrs[f"{side}_storage_options"] = {k: v for k, v in opts.items() if k == "port"} or None
+                attrs[f"{side}_storage_options_env_vars"] = {k: v for k, v in opts.items() if k != "port"}
+        if su.startswith("sftp:") or du.startswith("sftp:"):
+            attrs["sftp_known_hosts"] = "system"
         if str(t.get("TransferType", "Binary")).lower() == "ascii":
             attrs["text_mode"] = True
             attrs["newline"] = "lf"
             it.notes.append("ASCII transfer: text_mode converts line endings to LF (Control-M converts to the destination host's convention; set newline: crlf for a Windows destination)")
-        local = {side: (self.m.profiles.get(pn).type.lower().endswith(":local") if self.m.profiles.get(pn) else False)
-                 for side, pn in (("Src", src_p), ("Dest", dst_p))}
+        exist = str(t.get("IfExist", "")).lower()
+        if exist and "overwrite" not in exist:
+            if "fail" in exist or "abort" in exist:
+                attrs["overwrite"] = False
+            else:
+                it.notes.append(f"IfExist {t['IfExist']}: not available, the file is overwritten")
+                it.status = CAVEAT
+        local = {"Src": "://" not in (du if option.startswith("desttosrc") else su), "Dest": "://" not in (su if option.startswith("desttosrc") else du)}
         for when in ("Pre", "Post"):
             cmds = []
             for side in ("Src", "Dest"):
@@ -677,16 +848,55 @@ class Converter:
                 rc = render(text, j, shell=True)
                 if rc.template:
                     attrs["template_vars"] = True
+                if when == "Post" and (side == "Dest") == option.startswith("desttosrc") and self._after_transfer(rc.text, rs.text, attrs, it):
+                    continue
                 cmds.append(rc.text)
                 if not local[side]:
                     it.notes.append(f"{when}Command{side} runs on the Dagster code location, not on the {side.lower()} host (Control-M runs it there)")
                     it.status = CAVEAT
             if cmds:
                 attrs[f"{when.lower()}_command"] = jinja_safe(" && ".join(cmds))
-        it.component = "ObjectStoreCopyAssetComponent"
         attrs.update(common)
-        self.put(it, "ObjectStoreCopyAssetComponent", attrs, out)
-        self.finish(it)
+        attrs["deps"] = deps
+        return docs + [("ObjectStoreCopyAssetComponent", attrs)], None
+
+    @staticmethod
+    def _after_transfer(cmd, src, attrs, it):
+        """`rm <the source>` after the transfer: the copy component does it itself, on whichever host the source is."""
+        m = re.match(r"^\s*(?:rm(?:\s+-f)?|del|delete)\s+(\S+)\s*$", cmd)
+        if m and m.group(1) == src:
+            attrs["after_transfer"] = "delete"
+            it.notes.append("file transfer: the source is deleted once every file is copied (after_transfer)")
+            return True
+        return False
+
+    def _transfer_wait(self, j, it, t, name, url, opts, r, common, deps):
+        fw = t.get("FileWatcherOptions") if isinstance(t.get("FileWatcherOptions"), dict) else {}
+        num = lambda k, d: int(fw[k]) if str(fw.get(k, "")).isdigit() else d
+        a = OrderedDict([("asset_name", f"{name}__file")])
+        if "://" not in url:
+            a["condition"], a["file_pattern"] = "file_exists", url
+        elif url.startswith("sftp://") and not re.search(r"[*?]", url):
+            envp = opts["username"].rsplit("_", 1)[0]
+            host, path = url[len("sftp://"):].split("/", 1)
+            self.r.env[f"{envp}_HOST"] = f"SFTP host the watcher looks on ({host})"
+            a.update(condition="sftp_file_exists", sftp_path="/" + path, sftp_host_env_var=f"{envp}_HOST",
+                     sftp_username_env_var=opts["username"], sftp_password_env_var=opts["password"])
+            if opts.get("port"):
+                a["sftp_port"] = opts["port"]
+        elif url.startswith("s3://") and not re.search(r"[*?]", url):
+            bucket, key = url[len("s3://"):].split("/", 1)
+            a.update(condition="s3_key_exists", s3_bucket=bucket, s3_key=key)
+        else:
+            return None
+        if r.template:
+            a["template_vars"] = True
+        a["poll_seconds"], a["timeout_seconds"] = num("IntervalBetweenFileSizeChangeMonitoring", 60), num("TimeLimitForFileWatcher", 1440) * 60 or 86400
+        a.update({k: common[k] for k in ("group_name", "asset_tags", "kinds", "dry_run", "run_window") if common.get(k)})
+        a["description"] = f"Waits for the file of {j.name} (Control-M {t.get('TransferOption')})"
+        a["deps"] = deps
+        it.notes.append(f"file transfer with a file watcher: waits in asset {name}__file before it copies")
+        return a
 
     # -- spark --------------------------------------------------------------------------------------------------
     def c_spark(self, j, it, common, out):
@@ -996,6 +1206,9 @@ class Converter:
         it.artifact = f"asset {self.asset[j.key]} (job stays in Control-M; Dagster orders it and waits)"
         it.notes.append(f"FALLBACK: application plug-in {j.raw_type} is not converted, so the job stays defined in Control-M and "
                         "Dagster orders it through the Automation API (POST /run/order) and waits for it; port it, then retire the Control-M job")
+        port = next((v for k, v in PLUGIN_COMPONENTS if k in re.sub(r"[^a-z0-9]", "", j.raw_type.lower())), "")
+        if port:
+            it.notes.append(f"to port it: {port} (dagster-component info <name> shows the fields)")
         it.notes.append("the bridge asset is unpartitioned (partition_type: none): it orders with the run's logical date as ODATE (YYYYMMDD), "
                         "i.e. the schedule tick, else today when an automation rule or a person starts it")
         spec = OrderedDict([("job_name", j.name), ("asset_name", self.asset[j.key]),
@@ -1005,7 +1218,6 @@ class Converter:
         if common.get("deps"):
             spec["deps"] = common["deps"]
         self.bridge_jobs.append(spec)
-        self.mode[j.key] = "automation"
 
     def _ctm_server(self, j):
         """The bridge sends `host` as the order's `ctm` (the Control-M server), so give it the server, not the agent."""
@@ -1119,17 +1331,18 @@ class Converter:
 
     def retry_for(self, j, it):
         out = OrderedDict()
-        rl = j.rerun_limit
-        has_rerun_action = any(a.kind == "rerun" for st in j.on if st.status in ("NOTOK", "") for a in st.actions)
-        if rl and (rl.get("times") or "").isdigit() and int(rl["times"]) > 0:
-            out["retry_policy_max_retries"] = int(rl["times"])
-            every = rl.get("every") or ""
-            if every.isdigit():
-                mult = {"minutes": 60, "hours": 3600, "days": 86400}.get(str(rl.get("units", "Minutes")).lower(), 60)
-                out["retry_policy_delay_seconds"] = int(every) * mult
-        elif has_rerun_action:
-            out["retry_policy_max_retries"] = 1
-            it.notes.append("On NOTOK Rerun without a rerun limit: one retry")
+        rl = j.rerun_limit or {}
+        rerun = any(a.kind == "rerun" for st in j.on if st.status != "OK" for a in st.actions)
+        limit = int(rl["times"]) if str(rl.get("times") or "").isdigit() else 0
+        if rerun and limit:
+            out["retry_policy_max_retries"] = limit
+            every = str(rl.get("every") or "")
+            if every.isdigit() and int(every):
+                out["retry_policy_delay_seconds"] = int(every) * {"h": 3600, "d": 86400}.get(str(rl.get("units", "Minutes")).lower()[:1], 60)
+        elif rerun:
+            it.notes.append("a Rerun action and no rerun limit: Control-M does not rerun it, so no retries")
+        elif limit:
+            it.notes.append(f"a rerun limit and no rerun action (limit {limit}): Control-M does not rerun it by itself, so no retries; set retry_policy_max_retries if you want them now")
         return out
 
     def window_for(self, j, tz, it):
@@ -1162,29 +1375,29 @@ class Converter:
 
     # ---------------------------------------------------------------------------------------------------- On-Do
     def on_do(self, j, it, name):
-        smtp = OrderedDict([("smtp_host_env_var", "SMTP_HOST"), ("smtp_port_env_var", "SMTP_PORT"),
-                            ("smtp_user_env_var", "SMTP_USER"), ("smtp_password_env_var", "SMTP_PASSWORD"),
-                            ("from_addr", "{{ env.CTM_MAIL_FROM or 'dagster@localhost' }}")])
+        tz = self.job_tz(j)[0]
+        done = {id(a) for st in j.on if st.output and self.until(j) for a in st.actions if a.kind == "stop_cyclic"}
         for st in j.on:
             for a in st.actions:
-                if a.kind in ("set_ok", "set_notok", "rerun", "add_cond", "del_cond", "run"):
+                if a.kind in ("set_ok", "set_notok", "rerun", "add_cond", "del_cond", "run") or id(a) in done:
                     continue            # handled with the step, the graph or the fail paths
-                trig = self._trigger(st, name, it)
-                if trig is None:
-                    continue
+                if a.kind in ("set_var", "output", "capture", "stop_cyclic", "other"):
+                    trig = []
+                else:
+                    trig = self._triggers(st, name, it, j)
+                    if not trig:
+                        continue
                 if a.kind == "mail":
                     to = [x.strip() for x in re.split(r"[;,]", str(a.fields.get("To", ""))) if x.strip()]
                     cc = [x.strip() for x in re.split(r"[;,]", str(a.fields.get("CC", ""))) if x.strip()]
-                    for k in ("SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD"):
-                        self.r.env[k] = "SMTP server for Control-M On-Do mail actions"
-                    self.r.env["CTM_MAIL_FROM"] = "sender address for Control-M On-Do mail actions"
+                    self.mail_env()
                     # %%JOBNAME -> the event's {asset_key} (0.10.232), so one mail defined in Defaults stays ONE automation over every job
                     mj = copy.copy(j)
                     mj.name = "\x00AK\x00"
                     subj = render(str(a.fields.get("Subject") or f"%%JOBNAME ended {st.status or 'status'}"), mj, shell=False)
                     body = render(str(a.fields.get("Message", "")), mj, shell=False)
-                    ak = lambda t: _tokens(t).replace("\x00AK\x00", "{asset_key}")
-                    action = OrderedDict([("type", "email"), *smtp.items(), ("to", to + cc),
+                    ak = lambda t: _tokens(t, tz).replace("\x00AK\x00", "{asset_key}")
+                    action = OrderedDict([("type", "email"), *_SMTP.items(), ("to", to + cc),
                                           ("subject_template", ak(subj.text)), ("body_template", ak(body.text) + "\n\nRun {run_id}: {url}")])
                     self.automation(f"{name}__mail_{len(self.automations)}", trig, [action], j, it,
                                     f"On {st.status or st.output} mail {', '.join(to)}")
@@ -1193,8 +1406,8 @@ class Converter:
                     if cc:
                         it.notes.append("mail CC recipients are sent as To")
                 elif a.kind == "notify":
-                    action = OrderedDict([("type", "log"), ("level", "error" if st.status == "NOTOK" else "info"),
-                                          ("message", f"[{a.fields.get('Destination', 'shout')}] " + _tokens(render(str(a.fields.get('Message', '')), j, shell=False).text))])
+                    action = OrderedDict([("type", "log"), ("level", "info" if st.status == "OK" else "error"),
+                                          ("message", f"[{a.fields.get('Destination', 'shout')}] " + _tokens(render(str(a.fields.get('Message', '')), j, shell=False).text, tz))])
                     self.automation(f"{name}__notify_{len(self.automations)}", trig, [action], j, it,
                                     f"On {st.status} shout to {a.fields.get('Destination', '?')} (logged; route it with a Dagster+ alert policy)")
                 elif a.kind == "set_var":
@@ -1206,15 +1419,19 @@ class Converter:
         for n in j.notify:
             t = str(n.get("type", ""))
             if t in ("NotOK", "Shout:NOTOK"):
-                self.automation(f"{name}__notify_{len(self.automations)}", self._trigger_status("NOTOK", name), [
-                    OrderedDict([("type", "log"), ("level", "error"), ("message", f"[{n.get('Destination', 'shout')}] " + _tokens(str(n.get('Message', ''))))])],
+                self.automation(f"{name}__notify_{len(self.automations)}", self._not_ok(j, name), [
+                    OrderedDict([("type", "log"), ("level", "error"), ("message", f"[{n.get('Destination', 'shout')}] " + _tokens(render(str(n.get('Message', '')), j, shell=False).text, tz))])],
                     j, it, f"{t}: logged")
             elif t in ("OK", "Shout:OK"):
                 self.automation(f"{name}__notify_{len(self.automations)}", self._trigger_status("OK", name), [
-                    OrderedDict([("type", "log"), ("level", "info"), ("message", _tokens(str(n.get('Message', ''))))])], j, it, f"{t}: logged")
+                    OrderedDict([("type", "log"), ("level", "info"), ("message", _tokens(render(str(n.get('Message', '')), j, shell=False).text, tz))])], j, it, f"{t}: logged")
             elif t in ("ExecutionTime", "Shout:EXECTIME"):
-                it.notes.append(f"{t} notification ({n.get('Criteria', '')} {n.get('Value', n.get('Time', ''))}): not converted; use a Dagster+ alert policy on run duration")
-                it.status = CAVEAT if it.status == CONVERTED else it.status
+                secs = _exec_seconds(n)
+                if secs:
+                    self.late.append((j, t, secs, n.get("Destination", "shout"), _tokens(render(str(n.get("Message", "")), j, shell=False).text, tz)))
+                else:
+                    it.notes.append(f"{t} notification ({n.get('Criteria', '')} {n.get('Value', n.get('Time', ''))}): not converted (compared with past runs); use a Dagster+ alert policy on run duration")
+                    it.status = CAVEAT if it.status == CONVERTED else it.status
             elif t in ("DoesNotEnd", "DoesNotStart", "Shout:LATETIME", "Shout:LATESUB"):
                 pass   # freshness_for
             else:
@@ -1224,28 +1441,45 @@ class Converter:
     def _trigger_status(self, status, name):
         if status == "OK":
             return OrderedDict([("type", "asset_materialized"), ("asset_keys", [name])])
-        prefix = ""                    # every component's op is named after its asset (wait_until_asset too, since 0.10.232)
-        return OrderedDict([("type", "step_error"), ("step_key_pattern", f"^{prefix}{re.escape(name)}$"), ("only_final_failures", True)])
+        return OrderedDict([("type", "step_error"), ("asset_keys", [name]), ("only_final_failures", True), ("skip_past_events", True)])
 
-    def _trigger(self, st, name, it):
-        if st.status in ("OK", "NOTOK"):
-            return self._trigger_status(st.status, name)
+    def _not_ok(self, j, name):
+        """The job's NOTOK end. A job that Control-M sets to OK after a failure does not fail here either: its check does."""
+        if any(st.status == "NOTOK" and any(a.kind == "set_ok" for a in st.actions) for st in j.on) and j.type in SHELL_TYPES and not self._ssh(j):
+            return OrderedDict([("type", "asset_check_failed"), ("asset_keys", [name]), ("skip_past_events", True)])
+        return self._trigger_status("NOTOK", name)
+
+    def _triggers(self, st, name, it, j):
+        """The events that stand for an On statement; [] (with a note) when Dagster has none."""
+        if st.status == "OK":
+            return [self._trigger_status("OK", name)]
+        if st.status == "NOTOK":
+            return [self._not_ok(j, name)]
         if st.status == "ANY":
-            it.notes.append("On ANY: converted as two triggers would be needed; only failures (NOTOK) trigger it")
-            it.status = CAVEAT if it.status == CONVERTED else it.status
-            return self._trigger_status("NOTOK", name)
+            it.notes.append("On ANY: fires when the job ends OK and when it fails")
+            return [self._trigger_status("OK", name), self._not_ok(j, name)]
+        codes = _codes(st.status)
+        if codes and j.type in SHELL_TYPES and not self._ssh(j):
+            ok = {c for x in j.on if any(a.kind == "set_ok" for a in x.actions) for c in _codes(x.status)}
+            left = [c for c in codes if c not in ok and c]
+            if left:
+                it.notes.append(f"exit code triggers: On {st.status} fires on a failed step whose exit code matches")
+                t = self._trigger_status("NOTOK", name)
+                t["exception_pattern"] = r"exited (?:" + "|".join(map(str, left)) + r")\b" if len(left) < 40 else rf"exited (?!(?:{'|'.join(str(c) for c in range(256) if c not in left)})\b)\d+"
+                return [t]
         if st.output:
-            it.notes.append(f"On output {st.output!r} actions are not converted (no event on step output)")
+            it.notes.append(f"On output {st.output!r}: the action fires when the text shows in the step's captured output (log_pattern: needs a compute log manager)"
+                            " of any step of the same run")
             it.status = CAVEAT if it.status == CONVERTED else it.status
-            return None
+            return [OrderedDict([("type", "log_pattern"), ("pattern", _glob_to_re(st.output)), ("sources", ["stdout", "stderr"])])]
         it.notes.append(f"On {st.status or st.raw_type} actions are not converted")
         it.status = CAVEAT if it.status == CONVERTED else it.status
-        return None
+        return []
 
     def automation(self, name, trigger, actions, j, it, what):
         self.automations.append(_Doc("dagster_community_components.EventAutomationComponent", OrderedDict([
             ("name", slug(name)), ("description", f"Control-M {'/'.join(j.path)}/{j.name}: {what}"),
-            ("default_status", "STOPPED"), ("when", [trigger]), ("then", actions)])))
+            ("default_status", "STOPPED"), ("when", trigger if isinstance(trigger, list) else [trigger]), ("then", actions)])))
         it.notes.append(f"{what}: EventAutomationComponent {slug(name)} (starts stopped)")
 
     # ---------------------------------------------------------------------------------------------------- scheduling
@@ -1262,7 +1496,7 @@ class Converter:
         for j in live:
             folder = self.m.folders.get(j.folder)
             rbcs = folder.rbcs if folder else {}
-            sched[j.key] = sch.specs_for(j.when, calendars=self.m.calendars, rbcs=rbcs, new_day=self.new_day)
+            sched[j.key] = sch.specs_for(j.when, calendars=self.m.calendars, rbcs=rbcs, new_day=self.new_day, tz=self.job_tz(j)[0])
         mode = self.mode
         for j in live:
             if j.key in mode:
@@ -1271,12 +1505,12 @@ class Converter:
                 mode[j.key] = "event"
             elif j.confirm:
                 mode[j.key] = "manual"
-            elif j.cyclic:
-                mode[j.key] = "cyclic"
             elif (j.order_method or "").lower() == "manual":
                 mode[j.key] = "manual_folder"
-            elif sched[j.key].manual and not self.deps.get(j.key):
+            elif sched[j.key].manual:
                 mode[j.key] = "manual"
+            elif j.cyclic and not self.until(j):
+                mode[j.key] = "cyclic"
         # anything waiting on a job outside its folder, an external condition, or a non-scheduled job is rule-driven
         changed = True
         while changed:
@@ -1286,7 +1520,7 @@ class Converter:
                     continue
                 ups = [u for u, _, _ in self.deps.get(j.key, []) if u in jobs]
                 cross = any(jobs[u].folder != j.folder for u in ups)
-                if self.ext_deps.get(j.key) or cross or any(mode.get(u) in ("automation", "manual", "cyclic", "event", "manual_folder", "auto_follow") for u in ups):
+                if self.ext_deps.get(j.key) or j.key in self.any_of or cross or any(mode.get(u) in ("automation", "manual", "cyclic", "event", "manual_folder", "auto_follow") for u in ups):
                     mode[j.key] = "automation"
                     changed = True
         for j in live:
@@ -1350,6 +1584,14 @@ class Converter:
                     attrs["only_on_dates"] = spec.only_on_dates
                 if spec.start_date:
                     attrs["start_date"] = spec.start_date
+                if spec.skip_dates:
+                    attrs["skip_dates"] = spec.skip_dates
+                if any(self.until(jobs[k]) for k in members):
+                    attrs["if_running"] = "skip"
+                folder = self.m.folders[folder_name]
+                if folder.on or folder.notify or any(x[0].key in members for x in self.late):
+                    attrs["job_name"] = f"{slug(folder_name)}_job" + (f"_{n}" if n > 1 else "")
+                    self.folder_job.setdefault(folder_name, []).append((attrs["job_name"], list(members)))
                 item = Item("schedule", f"{folder_name} days of {', '.join(jobs[k].name for k in roots)}" + (f" ({spec.label})" if spec.label else ""),
                             artifact=f"schedule {sname}: `{spec.cron}` {tz}" + (f" + calendar_condition {spec.calendar_condition}" if spec.calendar_condition else ""),
                             component="CronScheduleComponent", folder=folder_name)
@@ -1395,7 +1637,7 @@ class Converter:
                             "and reruns keep their day")
         return True
 
-    def emit_rules(self, jobs, sched):
+    def emit_rules(self, jobs, sched, down):
         by_cond = defaultdict(list)
         for k, m in self.mode.items():
             j = jobs.get(k)
@@ -1408,16 +1650,17 @@ class Converter:
                 ignore = [key for key, _, date in self.ext_deps.get(k, []) if str(date).upper() not in ("ODAT", "")]
                 ignore += [self.asset[u] for u, _, date in self.deps.get(k, []) if str(date).upper() not in ("ODAT", "") and self.asset.get(u)]
                 ors = [c for c in j.wait_for if c.op == "OR"]
-                pure_or = bool(ors) and all(c.op == "OR" for c in j.wait_for[1:]) and not any(c.group for c in j.wait_for)
+                pure_or = k in self.any_of or bool(ors) and all(c.op == "OR" for c in j.wait_for[1:]) and not any(c.group for c in j.wait_for)
                 tz = self.job_tz(j)[0]
                 spec0 = res.specs[0] if res and res.specs else None
                 cal = ("holiday", tuple(spec0.only_on_dates)) if spec0 and spec0.only_on_dates else (
                     (spec0.calendar_condition, tuple(spec0.holidays)) if spec0 and spec0.calendar_condition else ("", ()))
                 if cron:
-                    by_cond[("any" if pure_or else "cron", cron, tuple(sorted(set(ignore))), tz, cal)].append(self.asset[k])
+                    reset = "" if pure_or else self._reset(j, it, ignore, len(res.specs) > 1 and not cal[0])
+                    by_cond[("any" if pure_or else "cron", cron, tuple(sorted(set(ignore))), tz, cal, reset)].append(self.asset[k])
                     it.notes.append(f"waits for its conditions from its order time: automation rule "
                                     + (f"any_deps_updated_since_cron(`{cron}`) (Control-M OR: runs once ANY dependency updated since that tick)" if pure_or
-                                       else f"on_cron(`{cron}`) (runs once every dependency updated since that tick)"))
+                                       else f"cron_and_all_deps_updated(`{cron}`) (runs once that time has passed and every dependency has updated, in either order)"))
                     if cal[0]:
                         it.notes.append("the rule checks the job's order days too (calendar_condition on the cron tick)")
                     if res and len(res.specs) > 1:
@@ -1426,7 +1669,7 @@ class Converter:
                     if res and res.gate_weekdays:
                         it.notes.append("its weekday gate (month days AND weekdays) is not part of the automation rule; the step's run_window_only_on still applies")
                 else:
-                    by_cond[("any_of" if pure_or else "eager", "", tuple(sorted(set(ignore))), tz, ("", ()))].append(self.asset[k])
+                    by_cond[("any_of" if pure_or else "eager", "", tuple(sorted(set(ignore))), tz, ("", ()), "")].append(self.asset[k])
                     it.notes.append("runs when its dependencies update: automation rule preset " + ("any_of_updated (Control-M OR)" if pure_or else "eager"))
                 if ignore:
                     it.notes.append(f"PREV / any-date conditions {sorted(set(ignore))} are not checked (the rule ignores them)")
@@ -1439,18 +1682,22 @@ class Converter:
                 if j.confirm:
                     it.notes.append("Confirm: not scheduled; an operator starts it (and the jobs after it follow by their rules), which is the confirmation")
                 else:
-                    it.notes.append("not scheduled (no order days): run it from the UI or an API call")
+                    it.notes.append(f"not scheduled: {sched[k].manual or 'no order days'}; run it from the UI or an API call")
+                    if not sched[k].exact:
+                        it.status = CAVEAT if it.status == CONVERTED else it.status
             elif m == "manual_folder":
                 it.notes.append("folder OrderMethod Manual: not scheduled; run it from the UI or an API call (Control-M: ctm run order)")
             elif m == "cyclic":
                 self.cyclic_schedule(j, it)
             elif m == "event":
-                self.event_start(j, it)
-        for i, ((kind, cron, ignore, tz, cal), assets) in enumerate(by_cond.items(), 1):
+                self.event_start(j, it, down)
+        for i, ((kind, cron, ignore, tz, cal, reset), assets) in enumerate(by_cond.items(), 1):
             sel = " or ".join(f'key:"{a}"' for a in sorted(assets))
             rule = OrderedDict([("name", f"controlm_wait_{i}"), ("selection", sel)])
             if kind in ("cron", "any"):
-                rule["cron" if kind == "cron" else "any_deps_updated_since_cron"] = cron
+                rule["cron_and_all_deps_updated" if kind == "cron" else "any_deps_updated_since_cron"] = cron
+                if reset:
+                    rule["updates_reset_cron"] = reset
                 rule["cron_timezone"] = tz
                 if cal[0]:
                     rule["calendar_condition"] = cal[0]
@@ -1461,6 +1708,88 @@ class Converter:
             if ignore:
                 rule["ignore_selection"] = " or ".join(f'key:"{a}"' for a in ignore)
             self.rules.append(rule)
+
+    def _reset(self, j, it, ignore, several):
+        """When earlier updates of a waiting job's dependencies stop counting: a condition belongs to one order day."""
+        if ignore:
+            return ""                       # some of its conditions span days
+        h, _ = sch.hhmm(j.when.from_time, self.new_day)
+        nh, nm = sch.hhmm(self.new_day)
+        if (h - nh) % 24 >= 20:
+            it.notes.append("its order time is close to New Day, so the wait can cross it: updates_reset_cron is left out (an update from the day before still counts)")
+            it.status = CAVEAT if it.status == CONVERTED else it.status
+            return ""
+        return f"{nm} {nh} * * *"
+
+    def folder_events(self):
+        """If / Notify of a whole folder, and run-time limits: events of the run its schedule starts."""
+        for fname, f in self.m.folders.items():
+            names = [n for n, _ in self.folder_job.get(fname, [])]
+            item = Item("action", f"{fname} (folder ended)", component="EventAutomationComponent", folder=fname)
+            for st in f.on:
+                status = {"OK": ["SUCCESS"], "NOTOK": ["FAILURE"], "ANY": ["SUCCESS", "FAILURE"]}.get(st.status)
+                for a in st.actions:
+                    self._folder_action(fname, names, status, a, st, item)
+            for n in f.notify:
+                status = {"OK": ["SUCCESS"], "Shout:OK": ["SUCCESS"], "NotOK": ["FAILURE"], "Shout:NOTOK": ["FAILURE"]}.get(str(n.get("type")))
+                self._folder_action(fname, names, status, None, n, item)
+            if f.on or f.notify:
+                self.r.items.append(item)
+        for j, what, secs, dest, msg in self.late:
+            it = self.items[j.key]
+            job = next((n for n, members in self.folder_job.get(j.folder, []) if j.key in members), None)
+            if not job:
+                it.notes.append(f"{what} longer than {secs} s: not converted (the job has no scheduled run of its folder); use a Dagster+ alert policy on run duration")
+                it.status = CAVEAT if it.status == CONVERTED else it.status
+                continue
+            self.automation(f"{self.asset[j.key]}__long_run", OrderedDict([("type", "run_stuck"), ("max_running_seconds", secs), ("job_name", job)]),
+                            [OrderedDict([("type", "log"), ("level", "error"), ("message", f"[{dest}] {msg}")])], j, it, f"{what} longer than {secs} s: logged")
+            it.notes.append("the run-time limit is measured on the whole folder run, not on this job alone")
+            it.status = CAVEAT if it.status == CONVERTED else it.status
+
+    def _folder_action(self, fname, names, status, a, src, item):
+        kind = a.kind if a else "notify"
+        label = f"{kind} on {getattr(src, 'status', '') or (src.get('type') if isinstance(src, dict) else '')}"
+        if not names:
+            item.notes.append(f"{label}: not converted, because the folder has no scheduled run of its own")
+        elif not status or kind not in ("mail", "notify", "run"):
+            item.notes.append(f"{label}: not converted")
+        else:
+            j = next(x for x in self.m.jobs if x.folder == fname)
+            who = copy.copy(j)
+            who.name = fname
+            tz = self.job_tz(j)[0]
+            text = lambda t: _tokens(render(str(t or ""), who, shell=False).text, tz)
+            if kind == "mail":
+                to = [x.strip() for k in ("To", "CC") for x in re.split(r"[;,]", str(a.fields.get(k, "") or "")) if x.strip()]
+                act = OrderedDict([("type", "email"), *_SMTP.items(), ("to", to), ("subject_template", text(a.fields.get("Subject")) or f"{fname} ended {src.status}"),
+                                   ("body_template", text(a.fields.get("Message")) + "\n\nRun {run_id}: {url}")])
+                self.mail_env()
+            elif kind == "notify":
+                f_ = a.fields if a else src
+                act = OrderedDict([("type", "log"), ("level", "info" if status == ["SUCCESS"] else "error"),
+                                   ("message", f"[{f_.get('Destination', 'shout')}] " + text(f_.get("Message")))])
+            else:
+                keys = [self.asset[t.key] for t in self.m.jobs if t.folder == a.fields.get("Folder", "") and a.fields.get("Job", "") in ("", t.name) and self.asset.get(t.key)]
+                if not keys:
+                    item.notes.append(f"{label}: {a.fields.get('Folder')}/{a.fields.get('Job') or '*'} is not in the export (not converted)")
+                    item.status = CAVEAT
+                    return
+                act = OrderedDict([("type", "materialize"), ("asset_keys", keys)])
+            when = [OrderedDict([("type", "run_status"), ("status", st), ("job_name", n)]) for n in names for st in status]
+            n = len(self.automations)
+            self.automations.append(_Doc("dagster_community_components.EventAutomationComponent", OrderedDict([
+                ("name", slug(f"{fname}__folder_{kind}_{n}")), ("description", f"Control-M {fname}: {label} (the folder's scheduled run)"),
+                ("default_status", "STOPPED"), ("when", when), ("then", [act])])))
+            item.notes.append(f"{label}: EventAutomationComponent on the folder's scheduled run ({', '.join(names)}; starts stopped)")
+            item.artifact = f"event automations on {', '.join(names)}"
+            return
+        item.status = CAVEAT
+
+    def mail_env(self):
+        for k in ("SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD"):
+            self.r.env[k] = "SMTP server for Control-M On-Do mail actions"
+        self.r.env["CTM_MAIL_FROM"] = "sender address for Control-M On-Do mail actions"
 
     def weekday_gate(self, j, names, tz):
         """Month days AND weekdays: the cron holds the month days, `run_window_only_on` the weekdays (a closed window
@@ -1492,7 +1821,8 @@ class Converter:
             return
         name = self.asset[j.key]
         gate = f"{name}__not_before_{own[0]:02d}{own[1]:02d}"
-        attrs = self.attrs_by_asset.get(name)
+        attrs = self.first_step.get(j.key) or self.attrs_by_asset.get(name)
+        attrs = self.attrs_by_asset.get(attrs["asset_name"], attrs) if attrs and "asset_name" in attrs else attrs
         if attrs is None:
             return
         g = OrderedDict([("asset_name", gate), ("condition", "time_of_day"), ("time_of_day", f"{own[0]:02d}:{own[1]:02d}"),
@@ -1505,64 +1835,99 @@ class Converter:
         self.gates[j.key].append(gate)
         it.notes.append(f"FromTime {j.when.from_time} later than the run's start: waits in asset {gate} (WaitUntilAssetComponent time_of_day)")
 
+    def _cyclic_with(self, j):
+        """A cyclic job that follows another one at the same interval, in the same folder and window: one schedule runs both."""
+        for up, _, _ in self.deps.get(j.key, []):
+            u = next((x for x in self.m.jobs if x.key == up), None)
+            if u is not None and u.folder == j.folder and self.mode.get(up) == "cyclic" and u.cyclic == j.cyclic and u.when == j.when:
+                return self._cyclic_with(u) or u
+        return None
+
     def cyclic_schedule(self, j, it):
         c = j.cyclic or {}
         tz = self.job_tz(j)[0]
         name = self.asset[j.key]
+        lead = self._cyclic_with(j)
+        if lead is not None:
+            it.notes.append(f"cyclic at the same interval as {lead.name}, which it follows: it runs in that job's schedule, so one run is one cycle of the chain")
+            return
+        assets = [name] + self.gates.get(j.key, [])
+        for o in self.m.jobs:
+            if self.asset.get(o.key) and self.mode.get(o.key) == "cyclic" and o.key != j.key and self._cyclic_with(o) is j:
+                assets += [self.asset[o.key]] + self.gates.get(o.key, [])
         every, units = c.get("every", ""), str(c.get("units", "Minutes")).lower()
+        res = self.sched.get(j.key)
+        spec = res.specs[0] if res and res.specs else None
+        days = " ".join(spec.cron.split()[2:]) if spec else "* * *"
+        if res and (len(res.specs) > 1 or res.gate_weekdays):
+            it.notes.append("the cyclic schedule uses the job's first day rule only")
+            it.status = CAVEAT if it.status == CONVERTED else it.status
+        if res:
+            it.notes.extend(n for n in res.caveats if not n.startswith("no FromTime"))
         if c.get("at"):
-            times = [sch.hhmm(t) for t in c["at"]]
-            hours = sorted({h for h, _ in times})
-            mins = sorted({m for _, m in times})
-            res = self.sched.get(j.key)
-            days = " ".join(res.specs[0].cron.split()[2:]) if res and res.specs else "* * *"
-            cron = f"{','.join(map(str, mins))} {','.join(map(str, hours))} {days}"
-            if len(mins) > 1 and len(hours) > 1:
-                it.notes.append("specific times with different minutes per hour: the cron fires on every combination")
-                it.status = CAVEAT if it.status == CONVERTED else it.status
-            self._sched_doc(j, it, name, cron, tz, "cyclic (specific times)")
+            times = defaultdict(set)
+            for t in c["at"]:
+                h, m = sch.hhmm(str(t).lstrip("+"))
+                times[m].add(h)
+            # one cron per minute value: one cron for all of them would fire on every combination
+            by_hours = defaultdict(list)
+            for m, hs in times.items():
+                by_hours[tuple(sorted(hs))].append(m)
+            for hs, ms in sorted(by_hours.items()):
+                self._sched_doc(j, it, assets, f"{','.join(map(str, sorted(ms)))} {','.join(map(str, hs))} {days}", tz, "cyclic (specific times)", spec)
             return
         if c.get("intervals"):
             it.notes.append(f"cyclic interval sequence {c['intervals']}: scheduled at the first interval only")
             it.status = CAVEAT if it.status == CONVERTED else it.status
-            m = re.match(r"^\+?(\d+)([mhd]?)", str(c["intervals"][0]).lower())
+            m = re.match(r"^\+?0*(\d+)([mhd]?)", str(c["intervals"][0]).lower())
             every, units = (m.group(1), {"h": "hours", "d": "days"}.get(m.group(2), "minutes")) if m else ("60", "minutes")
-        if not str(every).isdigit():
+        if not str(every).isdigit() or int(every) == 0:
             it.notes.append("cyclic job without an interval: not scheduled")
             it.status = CAVEAT
             return
         n = int(every)
+        windowed = bool(j.when.to_time) and j.when.to_time != ">"
         fh, fm = sch.hhmm(j.when.from_time, "0000")
-        th, tm = sch.hhmm(j.when.to_time, "2359") if j.when.to_time and j.when.to_time != ">" else (23, 59)
-        if tm == 0 and th > fh:
-            th -= 1
-        hours = f"{fh}-{th}" if (fh, th) != (0, 23) else "*"
-        res = self.sched.get(j.key)
-        days, cond = "* * *", None
-        if res and res.specs:
-            days = " ".join(res.specs[0].cron.split()[2:])
-            cond = res.specs[0]
-            if len(res.specs) > 1 or res.gate_weekdays:
-                it.notes.append("the cyclic schedule uses the job's first day rule only")
-                it.status = CAVEAT if it.status == CONVERTED else it.status
-        if units.startswith("min") and 60 % n == 0:
-            cron = f"{fm % n if fm else 0}/{n} {hours} {days}" if n > 1 else f"* {hours} {days}"
-            cron = cron.replace("0/", "*/") if cron.startswith("0/") else cron
-        elif units.startswith("hour") and 24 % n == 0:
-            cron = f"{fm} {fh}-{th}/{n} {days}" if hours != "*" else f"{fm} */{n} {days}"
+        th, tm = sch.hhmm(j.when.to_time) if windowed else (23, 59)
+        step = n * (60 if units.startswith("hour") else 1)
+        wraps = (th, tm) < (fh, fm)
+        if units.startswith("day"):
+            crons = None
+        elif step < 60 and 60 % step == 0:
+            minutes = "*" if step == 1 else f"*/{step}" if fm % step == 0 else f"{fm % step}/{step}"
+            last = th - 1 if tm == 0 and th != fh else th
+            hours = "*" if (fh, th) == (0, 23) else f"{fh}-{last}" if not wraps else f"{fh}-23" + (f",0-{last}" if last >= 0 else "")
+            crons = [f"{minutes} {hours} {days}"]
+        elif step < 1440 and (windowed or j.when.from_time or 1440 % step == 0):
+            # the start times of one day, counted from FromTime
+            end = th * 60 + tm + (1440 if wraps else 0) if windowed else 1439 + (0 if 1440 % step else fh * 60 + fm)
+            by_min = defaultdict(set)
+            for t in range(fh * 60 + fm, end + 1, step):
+                if t - (fh * 60 + fm) < 1440:
+                    by_min[t % 60].add((t // 60) % 24)
+            by_hours = defaultdict(list)
+            for m, hs in by_min.items():
+                by_hours[tuple(sorted(hs))].append(m)
+            crons = [f"{','.join(map(str, sorted(ms)))} {','.join(map(str, hs))} {days}" for hs, ms in sorted(by_hours.items())]
         else:
-            cron = None
-        if cron is None:
+            crons = None
+        if wraps and days != "* * *":
+            it.notes.append("the cyclic window crosses midnight: the runs after midnight follow the calendar day they are on, not the order day")
+            it.status = CAVEAT if it.status == CONVERTED else it.status
+        if crons is None:
             attrs = OrderedDict([("schedule_name", f"{name}_cyclic"), ("every", f"{n}{'m' if units.startswith('min') else 'h' if units.startswith('hour') else 'd'}"),
-                                 ("asset_keys", [name]), ("execution_timezone", tz), ("default_status", "STOPPED")])
+                                 ("asset_keys", assets), ("execution_timezone", tz), ("default_status", "STOPPED")])
             item = Item("schedule", f"{j.key} cyclic every {n} {units}", artifact=f"schedule {name}_cyclic every {n} {units}", component="IntervalScheduleComponent", folder=j.folder)
             self.put(item, "IntervalScheduleComponent", attrs, self.docs[slug(j.folder)])
             self.r.items.append(item)
             it.notes.append(f"cyclic every {n} {units}: interval schedule (the time window is not part of it)")
+            if days != "* * *" or (spec and (spec.calendar_condition or spec.only_on_dates)):
+                it.notes.append("the interval schedule does not know the job's order days: it also starts on other days")
+                it.status = CAVEAT if it.status == CONVERTED else it.status
         else:
-            self._sched_doc(j, it, name, cron, tz, f"cyclic every {n} {units}", cond)
-        frm = str(c.get("from", "Start")).lower()
-        if frm.startswith("end") or frm.startswith("e"):
+            for cron in crons:
+                self._sched_doc(j, it, assets, cron, tz, f"cyclic every {n} {units}", spec)
+        if str(c.get("from", "Start")).lower().startswith("e"):
             it.notes.append("cyclic From End (interval counted from the end of the previous run): the schedule counts from the start; a run longer than the interval skips a tick")
             it.status = CAVEAT if it.status == CONVERTED else it.status
         if str(c.get("times", "0")) not in ("", "0"):
@@ -1573,19 +1938,32 @@ class Converter:
             it.notes.append("the cyclic schedule does not wait for the job's conditions before its first cycle (Control-M does)")
             it.status = CAVEAT if it.status == CONVERTED else it.status
 
-    def _sched_doc(self, j, it, name, cron, tz, label, spec=None):
-        attrs = OrderedDict([("schedule_name", f"{name}_cyclic"), ("cron_expression", cron), ("asset_keys", [name]),
-                             ("execution_timezone", tz), ("default_status", "STOPPED")])
-        if spec is not None and spec.calendar_condition:
-            attrs["calendar_condition"] = spec.calendar_condition
-            if spec.holidays:
-                attrs["holidays"] = spec.holidays
-        item = Item("schedule", f"{j.key} {label}", artifact=f"schedule {name}_cyclic: `{cron}` {tz}", component="CronScheduleComponent", folder=j.folder)
+    def _sched_doc(self, j, it, assets, cron, tz, label, spec=None):
+        name = self.asset[j.key]
+        self.n_cyclic[name] += 1
+        sname = f"{name}_cyclic" + (f"_{self.n_cyclic[name]}" if self.n_cyclic[name] > 1 else "")
+        attrs = OrderedDict([("schedule_name", sname), ("cron_expression", cron), ("asset_keys", assets),
+                             ("execution_timezone", tz), ("default_status", "STOPPED"), ("if_running", "skip")])
+        for k in ("calendar_condition", "holidays", "only_on_dates", "skip_dates", "start_date", "end_date"):
+            if spec is not None and getattr(spec, k):
+                attrs[k] = getattr(spec, k)
+        item = Item("schedule", f"{j.key} {label}", artifact=f"schedule {sname}: `{cron}` {tz}", component="CronScheduleComponent", folder=j.folder)
         self.put(item, "CronScheduleComponent", attrs, self.docs[slug(j.folder)])
         self.r.items.append(item)
-        it.notes.append(f"{label}: its own schedule `{cron}`")
+        it.notes.append(f"{label}: its own schedule `{cron}` (a tick is skipped while the last cycle still runs)")
 
-    def event_start(self, j, it):
+    def _start_with(self, k, down):
+        """The assets one event has to start: the job, and what follows it in the same run. Jobs that a rule, another event,
+        their own schedule or an operator starts are left out, or they would run twice."""
+        keys, stack = [], [k]
+        while stack:
+            x = stack.pop(0)
+            if self.asset.get(x) and self.asset[x] not in keys and (x == k or self.mode.get(x) in ("scheduled", "manual_folder")):
+                keys += [g for g in self.gates.get(x, []) if g not in keys] + [self.asset[x]]
+                stack.extend(sorted(down.get(x, ())))
+        return keys
+
+    def event_start(self, j, it, down):
         name = self.asset[j.key]
         for trig_key, status, what in self.fail_paths[j.key]:
             src = self.asset.get(trig_key)
@@ -1594,15 +1972,35 @@ class Converter:
             trig = self._trigger_status("OK" if status == "OK" else "NOTOK", src)
             self.automations.append(_Doc("dagster_community_components.EventAutomationComponent", OrderedDict([
                 ("name", slug(f"{name}__after_{src}")), ("description", f"Control-M: {what} when {trig_key} ends {status}"),
-                ("default_status", "STOPPED"), ("when", [trig]), ("then", [OrderedDict([("type", "materialize"), ("asset_keys", [name])])])])))
+                ("default_status", "STOPPED"), ("when", [trig]), ("then", [OrderedDict([("type", "materialize"), ("asset_keys", self._start_with(j.key, {} if (j.key, trig_key) in self.run_alone else down))])])])))
             it.notes.append(f"starts when {trig_key} ends {status} ({what}): EventAutomationComponent materialize (starts stopped)")
-            if status not in ("OK", "NOTOK"):
+            if status == "ANY":
+                self.automations[-1].attrs["when"] = [self._trigger_status("OK", src), trig]
+            elif status not in ("OK", "NOTOK"):
                 it.notes.append(f"trigger status {status!r} is read as NOTOK")
                 it.status = CAVEAT if it.status == CONVERTED else it.status
+
+    def after_any_end(self, down):
+        """A condition added whatever way the adder ends: the OK half is a dependency; when the adder fails, the jobs its
+        run skipped are started by an event."""
+        for k, trigs in self.also_fail.items():
+            name = self.asset.get(k)
+            if not name or self.mode.get(k) == "event":
+                continue
+            keys = self._start_with(k, down)
+            for trig_key, what in trigs:
+                src = self.asset.get(trig_key)
+                if src:
+                    self.automations.append(_Doc("dagster_community_components.EventAutomationComponent", OrderedDict([
+                        ("name", slug(f"{name}__after_failed_{src}")), ("description", f"Control-M: {what} is added even when {trig_key} fails"),
+                        ("default_status", "STOPPED"), ("when", [self._trigger_status("NOTOK", src)]),
+                        ("then", [OrderedDict([("type", "materialize"), ("asset_keys", keys)])])])))
+                    self.items[k].notes.append(f"{what} is added when {trig_key} ends OK or NOTOK: a dependency for OK, EventAutomationComponent for NOTOK (starts stopped)")
 
     # ---------------------------------------------------------------------------------------------------- run
     def run(self) -> Result:
         self.build_graph()
+        self.break_loops()
         self.resolve_dummies()
         self.name_assets()
         self.plan_resources()
@@ -1611,7 +2009,9 @@ class Converter:
         jobs, down, sched = self.plan_schedules()
         for fname in self.m.folders:
             self.emit_schedules(fname, jobs, down, sched, self.docs[slug(fname)])
-        self.emit_rules(jobs, sched)
+        self.emit_rules(jobs, sched, down)
+        self.after_any_end(down)
+        self.folder_events()
         # follow-on assets of rule-driven ones inside a folder that are still "scheduled" were already promoted
         self.r.items = [self.items[j.key] for j in self.m.jobs if j.key in self.items] + self.r.items
         for fname, f in self.m.folders.items():
@@ -1768,14 +2168,45 @@ def _glob_to_re(p: str) -> str:
     return re.escape(p).replace(r"\*", ".*").replace(r"\?", ".")
 
 
-def _tokens(s: str) -> str:
-    """Event-automation templates substitute {tokens}; keep registry date tokens out of them."""
-    return re.sub(r"\{(ds|ts|run_id|prev_ds_nodash|next_ds_nodash|ds_nodash)(:[^}]*)?\}", "{timestamp}", s)
+def _tokens(s: str, tz: str = "UTC") -> str:
+    """Event-automation templates have their own placeholders: a date becomes {timestamp@<zone>:<format>} (when the sensor
+    looked, seconds after the job ended); {logical_date} is empty for runs an automation rule or a person starts."""
+    formats = {"ds": "%Y-%m-%d", "ts": "%Y-%m-%d %H:%M:%S"}
+
+    def one(m):
+        name, rest = m.group(1), re.sub(r"^:[+-]\d+d", "", m.group(2) or "").lstrip(":")
+        return "{run_id}" if name == "run_id" else "{timestamp@" + tz + ":" + (rest or formats.get(name, "%Y%m%d")) + "}"
+
+    s = re.sub(r"\{(ds|ts|run_id|prev_ds_nodash|next_ds_nodash|ds_nodash)(:[^}]*)?\}", one, s)
+    return re.sub(r"\{(try_number|retry_number)\}", "?", s)
+
+
+def _codes(status):
+    """Exit codes of an On statement: "4", ">4", ">=4", "Even", "Odd" -> a list; [] when it is not about exit codes."""
+    t = str(status or "").replace(" ", "").upper()
+    m = re.match(r"^(<|>|<=|>=|!=|<>)?(\d+)$", t)
+    if m:
+        n, op = int(m.group(2)), m.group(1)
+        test = {None: lambda x: x == n, "<": lambda x: x < n, ">": lambda x: x > n, "<=": lambda x: x <= n, ">=": lambda x: x >= n}.get(op, lambda x: x != n)
+        return [x for x in range(256) if test(x)] if op else [n]
+    return {"EVEN": list(range(2, 256, 2)), "ODD": list(range(1, 256, 2))}.get(t, [])
+
+
+def _exec_seconds(n):
+    """Seconds of a "runs longer than" notification: XML TIME=">180" (minutes), JSON Criteria LessThan / GreaterThan with Value / HH:MM."""
+    raw, crit = str(n.get("Value") or n.get("Time") or "").strip(), str(n.get("Criteria", "")).lower()
+    if "%" in raw or raw.startswith(("<", "+", "-")) or crit and "greater" not in crit:
+        return 0
+    m = re.match(r"^>?\s*(\d{1,3}):(\d{2})$", raw)
+    if m:
+        return int(m.group(1)) * 3600 + int(m.group(2)) * 60
+    m = re.match(r"^>?\s*(\d+)$", raw)
+    return int(m.group(1)) * 60 if m else 0
 
 
 def _days(res):
     """The day part of a job's schedule (cron day fields + calendar), without the time of day."""
-    return tuple((tuple(s.cron.split()[2:]), s.calendar_condition, tuple(s.holidays), s.end_date, tuple(s.only_on_dates), s.start_date) for s in res.specs) + (tuple(res.gate_weekdays), res.manual)
+    return tuple((tuple(s.cron.split()[2:]), s.calendar_condition, tuple(s.holidays), s.end_date, tuple(s.only_on_dates), s.start_date, tuple(s.skip_dates)) for s in res.specs) + (tuple(res.gate_weekdays), res.manual)
 
 
 def _merge_automations(docs):
@@ -1783,30 +2214,23 @@ def _merge_automations(docs):
     merged = OrderedDict()
     for d in docs:
         a = d.attrs
-        trig = dict(a["when"][0])
-        key_t = {k: v for k, v in trig.items() if k not in ("step_key_pattern", "asset_keys")}
-        key = json.dumps([key_t, a["then"]], sort_keys=True, default=str)
-        if key not in merged:
-            merged[key] = (d, [trig], [a["description"]])
-        else:
-            merged[key][1].append(trig)
-            merged[key][2].append(a["description"])
+        kinds = [{k: v for k, v in t.items() if k != "asset_keys"} for t in a["when"]]
+        key = json.dumps([kinds, a["then"]], sort_keys=True, default=str)
+        merged.setdefault(key, []).append(d)
     out = []
-    for d, trigs, descs in merged.values():
-        if len(trigs) == 1:
-            out.append(d)
-            continue
-        t = dict(trigs[0])
-        if "step_key_pattern" in t:
-            names = [re.sub(r"^\^|\$$", "", x["step_key_pattern"]) for x in trigs]
-            t["step_key_pattern"] = "^(" + "|".join(names) + ")$"
-        if "asset_keys" in t:
-            t["asset_keys"] = sorted({k for x in trigs for k in x["asset_keys"]})
-        attrs = OrderedDict(d.attrs)
-        attrs["name"] = f"controlm_{d.attrs['then'][0]['type']}_on_{t['type']}_{len(out) + 1}"
-        attrs["description"] = f"Same On-Do action on {len(trigs)} jobs: " + " | ".join(descs)
-        attrs["when"] = [t]
-        out.append(_Doc(d.typ, attrs, d.comment))
+    for same in merged.values():
+        d = same[0]
+        if len(same) > 1:
+            when = [OrderedDict(t) for t in d.attrs["when"]]
+            for i, t in enumerate(when):
+                if "asset_keys" in t:
+                    t["asset_keys"] = sorted({k for x in same for k in x.attrs["when"][i]["asset_keys"]})
+            attrs = OrderedDict(d.attrs)
+            attrs["name"] = f"controlm_{d.attrs['then'][0]['type']}_on_{when[0]['type']}_{len(out) + 1}"
+            attrs["description"] = f"Same On-Do action on {len(same)} jobs: " + " | ".join(x.attrs["description"] for x in same)
+            attrs["when"] = when
+            d = _Doc(d.typ, attrs, d.comment)
+        out.append(d)
     return out
 
 
