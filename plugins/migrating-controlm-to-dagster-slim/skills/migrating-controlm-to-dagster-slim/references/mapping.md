@@ -97,7 +97,7 @@ One `sap_rfc_resource` per SAP connection profile; every SAP asset sets `sap_rfc
 
 ## Application plug-ins
 
-Search first (`dagster-component search "<vendor> <action>" --json`) and read the schema; prefer the general component. These exist in 0.10.322:
+Search first (`dagster-component search "<vendor> <action>" --json`) and read the schema; prefer the general component. These exist in 0.10.323:
 
 | Control-M plug-in | Component |
 |---|---|
@@ -125,17 +125,17 @@ Each of these takes its credentials by env var name or a shared connection `reso
 | `Flow` `Sequence: [A, B, C]` | `deps`: B on A, C on B | MECH |
 | `WaitForEvents` / `INCOND` for a condition a job in the same folder adds (`AddEvents`, `OUTCOND SIGN="+"`, `Event:Add` in an OK `If`) | `deps` on the adding job's asset | MECH |
 | the same, added in another folder of the export | `deps` on that asset, plus an `automation_condition_applicator` rule on the waiting job: `cron_and_all_deps_updated: <the waiting job's order time>` with `cron_timezone`: runs once when the tick has passed **and** every dependency has updated since the job's last run, in either order. (Do not use `cron:` here: it only counts updates after the tick, so an upstream that finished before the job's FromTime is missed and the job never runs.) | JUDG |
-| ... difference to declare | Control-M matches the condition's order date; the rule takes any update since the waiter's last run, so an update left from a day the waiter did not run counts | JUDG |
+| ... on the same order date (`ODAT`, the default) | add `updates_reset_cron: "<New Day as a cron>"` to the rule: only updates since New Day count, and an order time still waiting at New Day is dropped, as when the job leaves Active Jobs. When it must not be set: [scheduling.md](scheduling.md#waiting-jobs-and-new-day) | JUDG |
 | a condition nothing in the export adds | `external_asset_catalog` asset `ctm_condition/<name>` (`description`: who must report it), `deps` on it, and the same rule | JUDG |
 | waiting job not scheduled at all (Confirm aside) | rule `preset: eager` | JUDG |
 | a Flow or conditions that form a **loop** (C adds a condition A waits for; a Dummy or an operator adds it the first time): a chain that repeats all day | an asset graph cannot loop, and Dagster refuses to load one. Drop the edge that closes the loop (the wait of the job the Dummy starts), keep A -> B -> C as `deps`, and put the whole chain in **one** schedule at the jobs' cyclic interval with `if_running: skip`: one run is one lap. Header line for the dropped edge; declare that a new lap starts on the interval, not when the last one ends | JUDG |
 | all in-conditions OR (`"OR"` in `Events`, `AND_OR="O"`) | rule `any_deps_updated_since_cron: <order time>` (or `preset: any_of_updated` when unscheduled) | JUDG |
 | mixed `(A AND B) OR C` | AND; declare `OR conditions: not preserved` | JUDG |
 | `OrderDate` other than ODAT (`PreviousOrderDate`, `AnyDate`, `PREV`, `****`) | keep the `deps` for lineage and add `ignore_selection: 'key:"<that asset>"'` to the rule; declare `condition dates: not preserved` | JUDG |
-| condition added only on NOTOK (`If NOTOK` -> `Event:Add` / `DOCOND`) | `event_automation` `when: [{type: step_error, asset_keys: [<adder>], only_final_failures: true}]`, `then: [{type: materialize, asset_keys: [<waiter>]}]` | JUDG |
+| condition added only on NOTOK (`If NOTOK` -> `Event:Add` / `DOCOND`) | `event_automation` `when: [{type: step_error, asset_keys: [<adder>], only_final_failures: true, skip_past_events: true}]`, `then: [{type: materialize, asset_keys: [<waiter>, <every job after the waiter>]}]` | JUDG |
 | `DeleteEvents` / `OUTCOND SIGN="-"` | nothing (a materialization is not consumed); header line | MECH |
 | a condition several jobs add (Control-M needs any one) | `deps` on every adder: Dagster waits for all; when they are the waiter's only deps, the rule's `any_deps_updated_since_cron` keeps "any one"; else declare `OR conditions: not preserved` | JUDG |
-| condition added on any end (`If ANY` -> `Event:Add`) | rule `preset: all_upstream_done` on the waiter (runs once every upstream finished, whatever its outcome) | JUDG |
+| condition added on any end (`If ANY` -> `Event:Add`, or both an OK and a NOTOK action that add it) | the OK half is ordinary `deps` in the same schedule; the NOTOK half is an `event_automation` `step_error` on the adder -> `materialize` with the waiter and everything after it (in the failed run they are skipped, so nothing runs twice). Do not use `preset: all_upstream_done` for this: it is evaluated on its own clock, not the run's | JUDG |
 | a Dummy with no predecessor that only adds conditions | no asset; its waiters lose that wait and start by their own schedule or rule (header line) | MECH |
 | folder-level `WaitForEvents` / `AddEvents` | the waits go on the folder's first jobs (no Flow predecessor, no own waits), the adds on its last jobs | MECH |
 | `Flow` naming `<OTHER_FOLDER>:<job>` | cross-folder dep: `deps` plus the rule above | JUDG |
@@ -164,23 +164,25 @@ A rule's `selection` names assets as `key:"<asset>"` joined with ` or `. Rules l
 
 ## On-Do actions and notifications
 
-Shared mail settings for `event_automation` email actions: `smtp_host_env_var: SMTP_HOST`, `smtp_port_env_var: SMTP_PORT`, `smtp_user_env_var: SMTP_USER`, `smtp_password_env_var: SMTP_PASSWORD`, `from_addr`. Event automations live in `defs/ctm_actions/defs.yaml`, `default_status: STOPPED`; each becomes a sensor named `<name>__<trigger type>_<n>` (`fin_mail_on_notok__step_error_0`). One automation may cover several jobs with the same action: list their assets in `asset_keys`, which matches whatever op name a component uses.
+Shared mail settings for `event_automation` email actions: `smtp_host_env_var: SMTP_HOST`, `smtp_port_env_var: SMTP_PORT`, `smtp_user_env_var: SMTP_USER`, `smtp_password_env_var: SMTP_PASSWORD`, `from_addr`. A mail server without a login: leave the user and password names out (with names that are not set, the mail is skipped with a warning). Every `step_error` trigger gets `skip_past_events: true`. Event automations live in `defs/ctm_actions/defs.yaml`, `default_status: STOPPED`; each becomes a sensor named `<name>__<trigger type>_<n>` (`fin_mail_on_notok__step_error_0`). One automation may cover several jobs with the same action: list their assets in `asset_keys`, which matches whatever op name a component uses.
 
 | Control-M | Dagster | Class |
 |---|---|---|
-| `If CompletionStatus NOTOK` -> `Mail` / `ON CODE="NOTOK"` + `DOMAIL` | `event_automation` `when: [{type: step_error, asset_keys: [<asset>, ...], only_final_failures: true}]`, `then: [{type: email, ..., to: [...], subject_template: "{asset_key} failed for {timestamp}", body_template: "Run {run_id}: {url}"}]` | MECH |
+| `If CompletionStatus NOTOK` -> `Mail` / `ON CODE="NOTOK"` + `DOMAIL` | `event_automation` `when: [{type: step_error, asset_keys: [<asset>, ...], only_final_failures: true, skip_past_events: true}]`, `then: [{type: email, ..., to: [...], subject_template: "{asset_key} failed for {logical_date}", body_template: "Run {run_id}: {url}"}]` | MECH |
 | the same on a job with a rerun action | `only_final_failures: true` mails once, after the last retry; Control-M runs the On-Do actions after every run that ends NOTOK. Set it `false` for a mail per attempt, and declare which you chose | JUDG |
 | `If CompletionStatus OK` -> `Mail` | `when: [{type: asset_materialized, asset_keys: [<asset>]}]` -> `email` | MECH |
 | `If CompletionStatus ANY` -> an action | `when` with both triggers (`step_error` and `asset_materialized`; triggers are OR) | MECH |
-| mail details | `To` and `CC` both in `to`; `AttachOutput`: not attached (the body links the run: declare); no `Subject`: `"{asset_key} ended NOTOK"`; `from_addr: "{{ env.CTM_MAIL_FROM }}"`; `%%JOBNAME` -> `{asset_key}`, ODATE / date tokens -> `{timestamp}` | MECH |
+| mail details | `To` and `CC` both in `to`; `AttachOutput`: not attached (the body links the run: declare); no `Subject`: `"{asset_key} ended NOTOK"`; `from_addr: "{{ env.CTM_MAIL_FROM }}"`; `%%JOBNAME` -> `{asset_key}`, ODATE / date tokens -> `{logical_date}` (the run's date; `{timestamp}` is when the sensor looked). The other placeholders are `{run_id}`, `{url}`, `{message}`, `{status}`, `{job_name}`, `{partition_key}` | MECH |
+| `If <exit code>` -> `Mail` / `ON CODE="COMPSTAT=n"` + `DOMAIL` | the same `step_error` with `exception_pattern: 'exited <n>\b'` (`shell_command_asset`'s error says `exited <n>`). An exit code the job counts as OK raises no error: no mail | MECH |
 | `If <exit code>` -> `Action:SetToOK` / `ON CODE="COMPSTAT=n"` + `DOACTION ACTION="OK"` | `success_exit_codes: [n]` | MECH |
 | `If NOTOK` -> `Action:SetToOK` | `continue_on_failure: true` + `failure_check: warn` | MECH |
+| ... and a NOTOK mail (or other action) on the same job | the step no longer fails, so `step_error` never fires: `when: [{type: asset_check_failed, asset_keys: [<asset>], skip_past_events: true}]` | MECH |
 | `If:Output` / `ON CODE="<pattern>"` -> `SetToNotOK` | `fail_on_output_pattern: <regex>` (Control-M `*` becomes `.*`) | JUDG |
 | `If:Output` -> `SetToOK` | `succeed_on_output_pattern: <regex>` | JUDG |
 | `If:Output` -> `Mail` / `Run` / other actions | `event_automation` `log_pattern` (`pattern`, `sources: [stdout, stderr]`; needs a compute log manager) -> the action; else not converted | JUDG |
 | `If:NumberOfFailures`, `If:NumberOfReruns`, `If:JobStatus`, `If:NumberOfExecutions` | not converted: decision-record line | NONE |
 | `Run` / `Action:Run` / `DOFORCEJOB` (force another job) | `event_automation` `step_error` (or `asset_materialized`) -> `{type: materialize, asset_keys: [<target>]}`; the target is then in no schedule | JUDG |
-| ... forcing a whole folder (no `Job`) | `materialize` with `asset_keys: "group:<folder_id>"` | JUDG |
+| ... forcing a whole folder (no `Job`) | `materialize` with every asset of the folder listed in `asset_keys` (an action takes a list, not a selection) | JUDG |
 | ... a target not in the export | finding: ask; header line `not converted` until it is migrated or bridged | NONE |
 | `Action:Set` / `DOAUTOEDIT` (set a variable) | not converted: decision-record line, or redesign as a value one asset passes to another | REDESIGN |
 | `Action:Notify` / `DOSHOUT`, `Shout` on OK / NOTOK | `event_automation` with a `log` action (level `error` on NOTOK); when the user maps the shout destination to a channel, `slack` / `teams` / `pagerduty` / `opsgenie` with `*_env_var` names | JUDG |
@@ -189,7 +191,7 @@ Shared mail settings for `event_automation` email actions: `smtp_host_env_var: S
 | `Notify:ExecutionTime`, `SHOUT WHEN="EXECTIME"` | `event_automation` `run_stuck` (`max_running_seconds`, fires while running) or `run_duration` (`max_duration_seconds`, after the end), filtered by the run's `job_name`: per job only when the asset runs in its own job, else per folder run (declare) | JUDG |
 | `Action:Output`, `Action:CaptureOutput`, `StopCyclicRun` | not converted: decision-record line | NONE |
 | `Job:SLAManagement` (a job at the end of a flow that watches the service's deadline) | no asset: the jobs before it are the service. `CompleteBy` (a clock time): `freshness_cron` + `freshness_max_lag_minutes` on the last job. `CompleteIn` (`HH:MM` after the start): `event_automation` `run_stuck` with `max_running_seconds` on the folder's `job_name`. Its `If:SLA:*` actions become that automation's actions. `ServicePriority` and the run-time tolerances have no counterpart: decision-record line | JUDG |
-| folder-level `If` / `Notify` (the folder ended OK / NOTOK) | the folder's scheduled run: set `job_name: <folder_id>_job` on its `cron_schedule` and use `event_automation` `run_status` (`status: FAILURE` / `SUCCESS`, `job_name: <folder_id>_job`). A rule-driven or manual folder has no single run: `step_error` over `group:<folder_id>` fires per job; declare | JUDG |
+| folder-level `If` / `Notify` (the folder ended OK / NOTOK) | the folder's scheduled run: set `job_name: <folder_id>_job` on its `cron_schedule` and use `event_automation` `run_status` (`status: FAILURE` / `SUCCESS`, `job_name: <folder_id>_job`). A rule-driven or manual folder has no single run: `step_error` over the folder's assets fires per job; declare | JUDG |
 
 ## Connection profiles
 

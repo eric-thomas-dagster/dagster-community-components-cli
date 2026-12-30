@@ -56,5 +56,5 @@ Control-M fixes a job's order date (ODATE) at New Day and keeps it across midnig
 | file watcher `Path` | `file_pattern` with tokens and `template_vars: true` |
 | file transfer `Src` / `Dest` | `source_url` / `dest_url` with tokens and `template_vars: true` |
 | SQL `Parameters` | `script_variables: {name: value}` on `sql_asset` (the script uses `&name` or `${name}`) |
-| mail `Subject` / `Message` | `event_automation` templates: `{asset_key}`, `{run_id}`, `{timestamp}`, `{url}`; `%%ODATE` becomes `{timestamp}` (declare) |
+| mail `Subject` / `Message` | `event_automation` templates: `{asset_key}`, `{run_id}`, `{logical_date}`, `{url}`; `%%ODATE` becomes `{logical_date}` (declare) |
 | `If` code or `Code` pattern | write the resolved pattern |

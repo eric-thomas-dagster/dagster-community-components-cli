@@ -8,6 +8,7 @@ Two folders from one Automation API export (`FIN_EOD` and `FIN_REPORTING`, which
 - [1. A scheduled folder: file watcher, command, SQL, embedded script, transfer, Dummy, Confirm, cyclic](#1-a-scheduled-folder)
 - [2. A folder that waits for another folder, a plug-in job and an unconvertible variable](#2-a-folder-that-waits-for-another-folder)
 - [3. Conditions and On-Do actions shared by both](#3-conditions-and-on-do-actions-shared-by-both)
+- [Testing waits, mails and windows](#testing-waits-mails-and-windows)
 - [Equivalence rows for these units](#equivalence-rows-for-these-units)
 
 `definitions.py` (the folders use an automation rule):
@@ -335,7 +336,7 @@ Source (abridged):
 #
 # Decision record:
 # - order (flow and conditions): preserved (deps)
-# - cross-folder conditions: preserved: rule `cron_and_all_deps_updated` 0 21 * * 1-5 America/New_York runs once 21:00 has passed and every dependency has updated, in either order
+# - cross-folder conditions: preserved: rule `cron_and_all_deps_updated` 0 21 * * 1-5 America/New_York runs once 21:00 has passed and every dependency has updated that day, in either order (reset at 12:00: FIN_EOD may end after midnight)
 # - condition dates: not preserved: MARKET_DATA_READY (PreviousOrderDate) is not date-matched; the rule ignores it
 # - schedule: preserved through the rule (no cron_schedule: the folder waits for FIN_EOD)
 # - plug-ins: not preserved natively: RefreshBO bridged (ordered in Control-M with the run's date as ODATE)
@@ -382,7 +383,7 @@ attributes:
   description: "[Control-M: FIN_REPORTING/PublishReport, Job:Command] STUB. Source: /apps/risk/publish.sh %%\\REPORT_BUCKET %%RUNCOUNT %%$PREV"
 ```
 
-Notes: the folder is driven by the rule in `defs/ctm_conditions/` (not a `cron_schedule`): at 21:00 on weekdays it runs once every dependency has updated since that tick, which is when FIN_EOD has finished. The bridge lets the BusinessObjects job stay in Control-M (`demo_mode` fakes the Automation API calls while `CTM_DRY_RUN=1`). `PublishReport` uses `%%$PREV`, which has no Dagster counterpart, so it is a loud stub; with that resolved, `%%\REPORT_BUCKET` would become `${CTM_VAR_REPORT_BUCKET:?CTM-CAVEAT: set CTM_VAR_REPORT_BUCKET (Control-M variable %%\REPORT_BUCKET)}` and `%%RUNCOUNT` `{try_number}`.
+Notes: the folder is driven by the rule in `defs/ctm_conditions/` (not a `cron_schedule`): at 21:00 on weekdays it runs once every dependency has updated, before or after that tick, which is when FIN_EOD has finished. The bridge lets the BusinessObjects job stay in Control-M (`demo_mode` fakes the Automation API calls while `CTM_DRY_RUN=1`). `PublishReport` uses `%%$PREV`, which has no Dagster counterpart, so it is a loud stub; with that resolved, `%%\REPORT_BUCKET` would become `${CTM_VAR_REPORT_BUCKET:?CTM-CAVEAT: set CTM_VAR_REPORT_BUCKET (Control-M variable %%\REPORT_BUCKET)}` and `%%RUNCOUNT` `{try_number}`.
 
 `tests/test_fin_reporting.py`:
 
@@ -439,11 +440,12 @@ attributes:
     - name: fin_reporting_wait
       selection: 'key:"fin_reporting__buildriskcube" or key:"fin_reporting__refreshbo" or key:"fin_reporting__publishreport"'
       cron_and_all_deps_updated: "0 21 * * 1,2,3,4,5"
+      updates_reset_cron: "0 12 * * *"
       cron_timezone: America/New_York
       ignore_selection: 'key:"ctm_condition/market_data_ready"'
 ```
 
-`src/<pkg>/defs/ctm_actions/defs.yaml` (the `Defaults.Job` mail applies to every job, so one automation lists them all; `%%JOBNAME` and `%%ODATE` in the mail become `{asset_key}` and `{timestamp}`):
+`src/<pkg>/defs/ctm_actions/defs.yaml` (the `Defaults.Job` mail applies to every job, so one automation lists them all; `%%JOBNAME` and `%%ODATE` in the mail become `{asset_key}` and `{logical_date}`):
 
 ```yaml
 # Control-M On-Do actions and Shouts.
@@ -456,6 +458,7 @@ attributes:
     - type: step_error
       asset_keys: [fin_eod__waitforglextract, fin_eod__loadgl, fin_eod__aggregatedaily, fin_eod__reconcilebalances, fin_eod__sendtopartner, fin_eod__monthendclose, fin_eod__pollprices, fin_reporting__buildriskcube, fin_reporting__refreshbo, fin_reporting__publishreport]
       only_final_failures: true
+      skip_past_events: true
   then:
     - type: email
       smtp_host_env_var: SMTP_HOST
@@ -464,7 +467,7 @@ attributes:
       smtp_password_env_var: SMTP_PASSWORD
       from_addr: dagster@example.com
       to: [fin-oncall@example.com]
-      subject_template: "{asset_key} failed for {timestamp}"
+      subject_template: "{asset_key} failed for {logical_date}"
       body_template: "Control-M job {asset_key} ended NOTOK. Run {run_id}: {url}"
 ---
 type: dagster_community_components.EventAutomationComponent
@@ -484,10 +487,87 @@ attributes:
       from_addr: dagster@example.com
       to: [risk-team@example.com]
       subject_template: Risk report published
-      body_template: "Report for {timestamp} is out. Run {run_id}: {url}"
+      body_template: "Report for {logical_date} is out. Run {run_id}: {url}"
 ```
 
-The `If NOTOK` -> `Run FIN_RECOVERY/RestoreLastReport` action would be one more automation: `when: [{type: step_error, asset_keys: [fin_reporting__publishreport], only_final_failures: true}]`, `then: [{type: materialize, asset_keys: [fin_recovery__restorelastreport]}]`, once the manual `FIN_RECOVERY` folder is migrated.
+The `If NOTOK` -> `Run FIN_RECOVERY/RestoreLastReport` action would be one more automation: `when: [{type: step_error, asset_keys: [fin_reporting__publishreport], only_final_failures: true, skip_past_events: true}]`, `then: [{type: materialize, asset_keys: [fin_recovery__restorelastreport]}]`, once the manual `FIN_RECOVERY` folder is migrated.
+
+## Testing waits, mails and windows
+
+`tests/test_waits.py` (the helpers are the ones of example 1). A rule is tested by moving the clock, on an instance on disk (`dg.instance_for_test()`; `if_running` and the sensors need one):
+
+```python
+import datetime as dt
+from zoneinfo import ZoneInfo
+
+import dagster as dg
+
+from tests.helpers import load
+
+A, NY = dg.AssetKey, ZoneInfo("America/New_York")
+CUBE, SENT = A("fin_reporting__buildriskcube"), A("fin_eod__sendtopartner")
+
+
+def asked_at(defs, updates, times):
+    """When the rule asks for CUBE, given {time: updated asset}. The first time only starts the clock."""
+    cursor, asked = None, []
+    with dg.instance_for_test() as instance:
+        for t in times:
+            if t in updates:
+                instance.report_runless_asset_event(dg.AssetMaterialization(updates[t]))
+            result = dg.evaluate_automation_conditions(
+                defs=defs, instance=instance, cursor=cursor,
+                evaluation_time=dt.datetime(2027, 3, *t, tzinfo=NY))  # 1 March 2027 is a Monday
+            cursor = result.cursor
+            if result.get_num_requested(CUBE):
+                asked.append(t)
+                instance.report_runless_asset_event(dg.AssetMaterialization(CUBE))
+    return asked
+
+
+def test_early_and_late_upstream():
+    defs = load(dry_run=True)
+    assert asked_at(defs, {(1, 20, 0): SENT}, [(1, 18, 0), (1, 20, 0), (1, 21, 1), (1, 21, 2)]) == [(1, 21, 1)]
+    assert asked_at(defs, {(1, 23, 0): SENT}, [(1, 18, 0), (1, 21, 1), (1, 23, 0), (1, 23, 1)]) == [(1, 23, 0)]
+
+
+def test_yesterdays_update_does_not_count():
+    times = [(1, 18, 0), (1, 20, 0), (1, 21, 1), (1, 21, 2), (1, 22, 0), (2, 12, 1), (2, 21, 1)]
+    assert asked_at(load(dry_run=True), {(1, 20, 0): SENT, (1, 22, 0): SENT}, times) == [(1, 21, 1)]
+
+
+def test_one_mail_per_failure(monkeypatch):
+    sent = []
+
+    class Mailbox:
+        def __init__(self, *args): ...
+        def __enter__(self): return self
+        def __exit__(self, *exc): ...
+        def starttls(self): ...
+        def login(self, *args): ...
+        def sendmail(self, sender, to, text): sent.append(to)
+
+    monkeypatch.setattr("smtplib.SMTP", Mailbox)
+    for name in ("SMTP_HOST", "SMTP_USER", "SMTP_PASSWORD"):
+        monkeypatch.setenv(name, "test-only")
+    defs = load(dry_run=True)
+    sensor = defs.resolve_sensor_def("fin_mail_on_notok__step_error_0")
+    job = defs.resolve_implicit_global_asset_job_def().get_subset(asset_selection={A("fin_reporting__publishreport")})
+    with dg.instance_for_test() as instance:
+        cursor = None
+
+        def look():
+            nonlocal cursor
+            cursor = sensor.evaluate_tick(dg.build_sensor_context(instance=instance, cursor=cursor, definitions=defs)).cursor
+            return len(sent)
+
+        assert look() == 0
+        for n in (1, 2):
+            job.execute_in_process(instance=instance, raise_on_error=False)
+            assert look() == n and look() == n
+```
+
+A `run_window` closes by the real clock, so a folder's test gives another result at another time of day. Assert the window text on the component's YAML, and run the job with the window taken out in the test's copy of the project.
 
 ## Equivalence rows for these units
 
@@ -502,7 +582,7 @@ The `If NOTOK` -> `Run FIN_RECOVERY/RestoreLastReport` action would be one more 
 | EodComplete adds FIN_EOD_COMPLETE | Dummy removed; deps on `fin_eod__sendtopartner` | none |
 | MonthEndClose Confirm, L1 | no schedule | an operator starts it on the last day |
 | PollPrices every 15 min 08:00-17:00 | `*/15 8-16 * * 1-5` + `run_window` | each tick its own date |
-| FIN_REPORTING waits for FIN_EOD_COMPLETE, 21:00 | rule `cron_and_all_deps_updated: 0 21 * * 1-5` over the folder | takes any update since the last run, not a date-matched condition |
+| FIN_REPORTING waits for FIN_EOD_COMPLETE, 21:00 | rule `cron_and_all_deps_updated: 0 21 * * 1-5` over the folder | only updates since 12:00 count; Control-M matches the order date |
 | MARKET_DATA_READY (PreviousOrderDate) | external asset, ignored by the rule | date not matched; lineage only |
 | RefreshBO (BusinessObjects) | `controlm_integration` bridge | stays in Control-M until ported |
 | PublishReport `%%$PREV` | loud stub | deferred |

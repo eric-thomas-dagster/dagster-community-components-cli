@@ -46,7 +46,7 @@ Decide in this order; the first that matches wins:
 4. Folder `OrderMethod: Manual` -> manual.
 5. No day the schedule can hold and no deps -> manual.
 6. Waits for a job in another folder, an external condition, or a job decided in 1-4 (or by this rule) -> automation rule. Repeat until no job changes.
-7. Otherwise scheduled. A scheduled job whose scheduled upstreams all have the **same days** rides in their run; if any upstream has different days, it becomes rule-driven (rule 6's `cron_and_all_deps_updated` at its own order time).
+7. Otherwise scheduled. A scheduled job whose scheduled upstreams all have the **same days** rides in their run; if any upstream has different days, it becomes rule-driven (rule 6's `cron_and_all_deps_updated` at its own order time). With the **same days but a later FromTime** choose by what an early upstream should do: a `wait_until_asset` gate in the folder's run when the whole chain runs every time (simplest, but it holds a run slot while it waits); the rule when the job must also run after the upstream was rerun by hand the same day.
 
 ## Folder schedules
 
@@ -59,6 +59,7 @@ Decide in this order; the first that matches wins:
 
 - One rule per distinct (kind, cron, ignored deps, time zone, calendar), with `selection` = the waiting assets as `key:"<a>" or key:"<b>"`, named `controlm_wait_<n>`.
 - Kind: the job has a schedule -> `cron_and_all_deps_updated: <its first schedule's cron>`; all its in-conditions OR, ungrouped -> `any_deps_updated_since_cron: <cron>` instead. No schedule -> `preset: eager` (all OR: `preset: any_of_updated`).
+- `updates_reset_cron`: the New Day time, on every `cron_and_all_deps_updated` rule whose conditions are ODAT, unless the wait can cross New Day ([scheduling.md](scheduling.md#waiting-jobs-and-new-day)).
 - `cron_timezone`: the job's time zone. Calendar: a named calendar -> `calendar_condition: holiday` + `holidays: <its dates>`; else the schedule's `calendar_condition` and `holidays`.
 - Deps whose condition date is not ODAT (`PREV`, `****`, `AnyDate`, `PreviousOrderDate`) go in `ignore_selection`.
 - A job with several schedules uses the first for its rule (note it); a weekday gate is not part of the rule (the asset's `run_window_only_on` still applies).

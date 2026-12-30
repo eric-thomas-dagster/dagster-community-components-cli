@@ -2,7 +2,7 @@
 
 Control-M orders a folder's jobs at New Day when the folder's (or job's) When rule matches the day, then runs each job when its conditions, resources and time window allow. Dagster splits the same job across:
 
-- **when a run starts**: `cron_schedule` (`cron_expression`, `execution_timezone`, `start_date`, `end_date`, `calendar_condition`, `holidays`, `holiday_calendar`, `only_on_dates`) or `interval_schedule`;
+- **when a run starts**: `cron_schedule` (`cron_expression`, `execution_timezone`, `start_date`, `end_date`, `calendar_condition`, `holidays`, `holiday_calendar`, `only_on_dates`, `skip_dates`) or `interval_schedule`;
 - **whether a job does work once the run is going**: `run_window` and its calendar fields on the asset (`run_window_only_on`, `run_window_exclude_dates`, `run_window_holidays`, `on_window_closed`);
 - **waiting for another folder or condition**: automation rules ([mapping.md](mapping.md#order-flow-and-conditions)).
 
@@ -14,6 +14,7 @@ Every schedule gets an explicit `execution_timezone` and starts `default_status:
 - [Days: WeekDays, MonthDays, Months](#days-weekdays-monthdays-months)
 - [Calendars](#calendars)
 - [Time: FromTime, ToTime, New Day](#time-fromtime-totime-new-day)
+- [Waiting jobs and New Day](#waiting-jobs-and-new-day)
 - [Cyclic jobs](#cyclic-jobs)
 - [Not scheduled](#not-scheduled)
 - [Time zones](#time-zones)
@@ -46,8 +47,8 @@ Cron day numbers: 0 = Sunday ... 6 = Saturday. XML `WEEKDAYS` already uses 0-6.
 | `-DAY` / `-n` (exclude), `<n` / `>n` (shift), `D<n>` for n > 1, week-of-month forms | the plain day (an exclusion is dropped, a shift runs on the day itself), plus a decision-record line `schedule: not preserved: <rule>` | no |
 | only calendar-relative month days, nothing cron can hold | no schedule (run on demand) and a decision-record line; ask the user | no |
 | `SpecificDates: ["0315", "0915"]` / `DATE` | one cron per month: `M H 15 3 *`, `M H 15 9 *` | yes |
-| `StartDate` / `ACTIVE_FROM` | `start_date: "YYYY-MM-DD"` | yes |
-| `EndDate` / `ACTIVE_TILL` | `end_date: "YYYY-MM-DD"` | yes |
+| `StartDate` / `ACTIVE_FROM` | `start_date: "YYYY-MM-DDT00:00:00-06:00"`: write the time zone's offset, a plain date is midnight UTC | yes |
+| `EndDate` / `ACTIVE_TILL` (the last day it runs) | `end_date` = the day **after**, with the offset (`20271231` -> `"2028-01-01T00:00:00-06:00"`): the schedule stops at that moment | yes |
 | `ActivePeriod: false` (StartDate..EndDate is the *inactive* period) | no `start_date` / `end_date`; `run_window_exclude_dates` with the dates when the range is short, else a decision-record line | partly |
 | a StartDate that is not `YYYYMMDD` | not applied: a cutover step "turn the schedule on that day" | no |
 
@@ -58,12 +59,13 @@ Cron day numbers: 0 = Sunday ... 6 = Saturday. XML `WEEKDAYS` already uses 0-6.
 | Control-M | Dagster |
 |---|---|
 | `MonthDaysCalendar` / `WeekDaysCalendar` / `DAYSCAL` / `WEEKSCAL` naming a Regular calendar (dates in the calendars export) | `only_on_dates: [<the calendar's ISO dates>]` on the schedule, with a cron that fires on every one of those days (`M H * * *` is safe) |
+| ... whose dates are every day but a few | `skip_dates: [<the days missing from it>]` instead of a list of hundreds. Control-M stops ordering the job after the calendar's last year, `skip_dates` does not: set `end_date` to the first day after it when that matters, and put the year in the cutover plan |
 | a calendar of holidays the job must skip | `holidays: [...]` with `calendar_condition: business_day` (or the rule the job had) |
-| the same calendar on a job driven by an automation rule (a waiting job) | `calendar_condition: holiday` + `holidays: [<the calendar's run dates>]` on the rule: `holiday` matches a listed date, so the rule fires only on the calendar's days |
+| the same calendar on a job driven by an automation rule (a waiting job) | `calendar_condition: holiday` + `holidays: [<the calendar's run dates>]` on the rule: `holiday` matches a listed date, so the rule fires only on the calendar's days. Not needed when an upstream already follows the calendar and the rule has `updates_reset_cron`: no update that day, no run |
 | `RuleBasedCalendars` `Included: [R1, R2]` | one schedule per included calendar's When (a union), each with the job's FromTime; a rule-based calendar not in the export: finding |
 | both `MonthDaysCalendar` and a different `WeekDaysCalendar` | `only_on_dates` = the intersection of the two date lists (AND) or their union (OR); the full converter enforced only the first: do better and say which |
 | a named calendar plus a day rule (`D1`, `L1`, weekdays) | both: `only_on_dates` (the calendar) and the rule's `calendar_condition` on the same schedule |
-| `RuleBasedCalendars` `Excluded` | decision-record line, or `run_window_exclude_dates` with the excluded dates |
+| `RuleBasedCalendars` `Excluded` | `skip_dates` with the excluded dates on the schedule, else a decision-record line |
 | `ConfirmationCalendars` / `CONFCAL` + `SHIFT` | decision-record line |
 | `RULE_BASED_CALENDARS NAME="*"`, `Included: ["USE PARENT"]`, or a sub-folder with none | every rule-based calendar of the parent folder |
 | a folder's own rule-based calendar (`RULE_BASED_CALENDAR` inside `SMART_FOLDER`; a `Calendar:RuleBased` object under `When.RuleBasedCalendars`) | its `DAYS`, `WEEKDAYS`, months and `DAYS_AND_OR` are the rule; a job names it to take that rule |
@@ -80,6 +82,23 @@ Calendar dates are only good for the years in the export: list the last year cov
 - **ToTime** becomes `run_window: "<FromTime>-<ToTime> <tz>"` on the job (`HH:MM` form; `2359` as `23:59`; `ToTime: ">"` means no end: no window). A window that crosses midnight (`22:00-02:00`): check that `run_window` wraps, and test it. Outside it the asset skips, and by default so does everything after it (`on_window_closed: skip_downstream`); Control-M keeps the job waiting in Active Jobs instead. Declare it.
 - **After a missed ToTime** Control-M tries again in the next day's window for as long as the job stays active (`MAXWAIT` / keep active, in days; 0 = that day only). Dagster does not try again: declare it when `MAXWAIT` is above 0.
 - **Month days AND weekdays** that cron cannot hold (`DAYS="1,2,3"` AND Saturday): the cron holds the month days, and the folder's first jobs get `run_window: "00:00-24:00 <tz>"` + `run_window_only_on: [sat]`. A component without `run_window_only_on` (the bridge) cannot enforce it: declare.
+
+## Waiting jobs and New Day
+
+A condition with `ODAT` counts only on its own order day. For a job driven by `cron_and_all_deps_updated` that is one more field:
+
+```yaml
+- name: ops_audit_purge_wait
+  selection: 'key:"ops_daily__audit_purge"'
+  cron_and_all_deps_updated: "0 2 * * 0"   # Sunday, not before 02:00, once the extract has updated
+  updates_reset_cron: "0 0 * * *"          # New Day: what came before it no longer counts
+  cron_timezone: America/Chicago
+```
+
+- Use the site's New Day time (ask; default 00:00) in the rule's time zone.
+- **When the wait can cross New Day** (ordered at 23:00, upstream done at 00:40) Control-M still runs the job, because it stays in Active Jobs with yesterday's order date. A reset at New Day would drop it. Put `updates_reset_cron` in the quiet hours between the end of one day's work and the first order time of the next (`"0 12 * * *"`), or leave it out, and declare which.
+- A job kept for days (`MAXWAIT`, `DaysKeepActive` above 0) also survives New Day: leave the reset out and declare `condition dates: not preserved`.
+- With several dependencies each needs an update of its own since the reset.
 
 ## Cyclic jobs
 

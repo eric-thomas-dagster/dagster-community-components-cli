@@ -67,8 +67,8 @@ From `exportdeffolder` or the Planning domain. Structure:
 | `TASKTYPE` `Command` (+ `CMDLINE`), `Job` (+ `MEMLIB` / `MEMNAME`), `Dummy`, `Embedded Script` | job type | `Job:Command`, `Job:Script`, `Job:Dummy`, `Job:EmbeddedScript` |
 | `APPL_TYPE` other than `OS` (SAP, Informatica, ...) | a plug-in job | `Job:SAP:*`, `Job:...` |
 | `CMDLINE` starting with `ctmfw` | a file watcher | `Job:FileWatcher:*` |
-| `NODEID`, `RUN_AS` | host, Run-As | `Host`, `RunAs` |
-| `TIMEFROM`, `TIMETO` | time window | `FromTime`, `ToTime` |
+| `NODEID` (older: `HOST`), `RUN_AS` | host, Run-As | `Host`, `RunAs` |
+| `TIMEFROM`, `TIMETO` | time window; on a folder: for every job without its own | `FromTime`, `ToTime` |
 | `DAYS`, `WEEKDAYS` (0-6, 0 = Sunday), `DAYSCAL`, `WEEKSCAL`, `DAYS_AND_OR`, `JAN` .. `DEC` (`1` = active), `DATE`, `ACTIVE_FROM`, `ACTIVE_TILL`, `CONFCAL` + `SHIFT` | When | `MonthDays`, `WeekDays`, `MonthDaysCalendar`, `WeekDaysCalendar`, `DaysRelation`, `Months`, `SpecificDates`, `StartDate`, `EndDate`, `ConfirmationCalendars` |
 | `RULE_BASED_CALENDARS NAME` (`*` = all of the parent's), `RULE_BASED_CALENDAR` (the definition, in the folder), `RULE_BASED_CALENDAR_RELATIONSHIP` | rule-based calendars | `RuleBasedCalendars` |
 | `CONFIRM="1"` | needs confirmation | `Confirm: true` |
@@ -81,6 +81,10 @@ From `exportdeffolder` or the Planning domain. Structure:
 | `QUANTITATIVE NAME QUANT` | quantitative resource | `Resource:Semaphore` |
 | `CONTROL NAME TYPE` | control resource (`E` exclusive, `S` shared) | `Resource:Mutex` |
 | `ON STMT CODE` (`OK`, `NOTOK`, `COMPSTAT=n`, a pattern) + `DOMAIL`, `DOACTION ACTION="OK"\|"NOTOK"\|"RERUN"`, `DOCOND`, `DOFORCEJOB`, `DOSHOUT`, `DOAUTOEDIT` | On-Do actions | `If` / `If:Output` |
+| `DOMAIL DEST`, `CC_DEST` (or `CC`), `SUBJECT`, `MESSAGE`, `ATTACH_SYSOUT` | mail fields | `To`, `CC`, `Subject`, `Message`, `AttachOutput` |
+| `ADJUST_COND="Y"` | a wait for a job that is not ordered that day is dropped, so the waiter still runs: with a waiter ordered on more days than its upstream, ask, and declare it (the rule waits for the upstream) | - |
+| `AUTOARCH`, `SYSDB`, `MAXDAYS`, `MAXRUNS` | output archive settings: no counterpart, header line | - |
+| `CALENDAR` on a folder or job | a calendar name: treat it like `DAYSCAL`, and as a finding when the calendar is not in the files | - |
 | `SHOUT WHEN="LATETIME" TIME`, `WHEN="OK"\|"NOTOK"` | notifications | `Notify:*` |
 
 ### Spellings that differ between files
