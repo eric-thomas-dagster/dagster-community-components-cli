@@ -431,8 +431,8 @@ def h_textinput(ctx, tool: Tool, p: ToolPlan) -> None:
         p.notes.append("no saved type for " + ", ".join(untyped) + ": types inferred from the values as Alteryx's Text Input does when it runs ("
                        + (", ".join(f"{c} {t}" for c, t in inferred.items()) or "all text") + "; other fields text; the original engine's T/F to Bool is not applied)")
     p.status, p.registry = (P.COMPONENT_TODO if p.todos else P.COMPONENT), ["inline_dataframe"]
-    # empty cells: Alteryx's Text Input gives an empty string for a text field and Null for a numeric one (semantics.md)
-    rows_out = [[(None if (v == "" and dtypes.get(c, "object") != "object") else v) for v, c in zip(r, cols)] for r in rows]
+    # an empty cell is Null, in a text field too: the saved answers of public workflows only come out that way
+    rows_out = [[(None if v == "" else v) for v in r] for r in rows]
     attrs = {**_common(ctx, tool, name, p), "columns": cols, "rows": rows_out}
     if dtypes:
         attrs["dtypes"] = dtypes

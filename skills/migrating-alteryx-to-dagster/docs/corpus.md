@@ -86,6 +86,25 @@ The Packt Chapter 10 Server-usage workflows are large (423 and 429 tools) and do
 - `tests/test_end_to_end.py` materializes the synthetic and prior-art fixtures and checks hand-worked expected values, including an In-DB chain run against SQLite.
 - The prior project's `region_summary.csv` expectations (North 55.0/10, South 218.5/22) match.
 
+## Weekly Challenges, whole set (2026-12-30, dagster 1.13.35, dagster-community-components 0.10.328)
+
+**Conversion of 481 files (484 workflows, 4,294 tools that compute):**
+
+| | Before this round | After |
+|---|---|---|
+| workflows with no stub or unsupported tool | 345 | 415 |
+| unsupported tools | 85 | 20 |
+| stubs | 114 | 99 |
+
+97.2% of the tools are converted. No converter errors. What is left: Report Map, Distance by drive time, images and other reporting tools, R, macros that are not in the packages, Optimization.
+
+**Run and compared:** the 47 solution workflows that need no network, macro engine, spatial or R tool were run, and every table the author saved as the answer was compared with the computed tables (values normalized, rows unordered).
+- 39 of the 47 run with no failed step. 35 of the 54 saved answers match exactly (28 before this round).
+- The 8 with a failed step need a missing macro or input file, a tool that is not converted (Optimization, JSON Build, an output file name mode), `shapely`, or compare text with a number.
+- The 19 answers that do not match: some have only another column name or order, depend on the current time, or were saved from other input data; some have no table to compare because a step above failed. WC2, WC50, WC195 and WC38 give other rows and are not explained.
+- These workflows were used to find the faults, so this is a training number, not a held-out one.
+- The new spatial tools (Buffer, Distance, Poly-Build, Poly-Split, Spatial Info, Map Input) were converted but **not run**: `shapely` and `pyproj` were not installed. Their tests are skipped without them.
+
 ## Weekly Challenge harness (2026-12-14, dagster-community-components 0.10.232)
 
 A scratch harness (not committed) converts each challenge's official solution, materializes it with `execute_in_process`,

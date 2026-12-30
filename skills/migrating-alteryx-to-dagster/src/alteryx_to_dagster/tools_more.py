@@ -12,7 +12,7 @@ import re
 from . import formula as F
 from . import plan as P
 from . import registry_version as RV
-from .model import Tool, slug
+from .model import FieldInfo, Tool, slug
 from .plan import PyAsset, ToolPlan, YamlDoc
 from .tools import (Stub, _anchors, _common, _desc, _formula_expr, _one_input, _py_asset, _py_multi, _used_anchors,
                     _wrap, upstream_fields)
@@ -62,9 +62,29 @@ def _single(ctx, tool: Tool, p: ToolPlan, body: str, reason: str, ins: list[str]
 
 def _field_type(ctx, tool: Tool, field: str, anchor: str | None = None) -> str:
     for f in upstream_fields(ctx, tool, anchor):
-        if f.name == field:
+        if f.name.lower() == field.lower():
             return f.type
     return ""
+
+
+def _spelling_unsure(ctx, tool: Tool, names: list[str]) -> bool:
+    """No field list saved before this tool, and the workflow spells one of these names in more than one way."""
+    if upstream_fields(ctx, tool):
+        return False
+    if not hasattr(ctx, "_spellings"):
+        ctx._spellings = {}
+        for t in ctx.wf.tools:
+            for e in t.config.iter() if t.config is not None else ():
+                for n in (e.get("field"), e.get("name"), e.get("rename")):
+                    if n:
+                        ctx._spellings.setdefault(n.lower(), set()).add(n)
+    return any(len(ctx._spellings.get(n.lower(), ())) > 1 for n in names)
+
+
+def _spell(ctx, tool: Tool, name: str) -> str:
+    """A field name as the tool before spells it: Alteryx matches names whatever their case, a registry component does not."""
+    known = [f.name for f in upstream_fields(ctx, tool)]
+    return name if name in known else next((k for k in known if k.lower() == name.lower()), name)
 
 
 def _lit(v) -> str:
@@ -96,7 +116,13 @@ def h_select(ctx, tool: Tool, p: ToolPlan) -> None:
     # select_columns fits when no type changes and the output is fixed by the grid alone: *Unknown unchecked (only listed
     # fields pass) or the order unchanged (unlisted fields keep their place). A reordered grid with *Unknown checked puts
     # fields that are new upstream at the *Unknown row, which a fixed column list cannot do.
-    if not typed and (not unknown["selected"] or not order_changed):
+    unsure = _spelling_unsure(ctx, tool, [f["field"] for f in spec if f["field"] != "*Unknown"])
+    if not typed and not unsure and (not unknown["selected"] or not order_changed):
+        for f in spec:
+            real = f["field"] if f["field"] == "*Unknown" else _spell(ctx, tool, f["field"])
+            if real != f["field"]:           # the output keeps the grid's spelling
+                f["rename"] = f.get("rename") or f["field"]
+                f["field"] = real
         name = ctx.asset_name(tool, "Output")
         p.outputs["Output"] = name
         listed = {f["field"] for f in spec if f["field"] != "*Unknown"}
@@ -117,7 +143,8 @@ def h_select(ctx, tool: Tool, p: ToolPlan) -> None:
         p.notes.append("Select -> select_columns (drop, keep order, rename). A listed field missing upstream is skipped, as Alteryx does (Alteryx also warns)")
         return
     _single(ctx, tool, p, f"return rt.apply_select(in0, {spec!r})",
-            "select_columns cannot change field types" if typed else "the grid is reordered with *Unknown checked: fields new upstream go to the *Unknown row, which a fixed column list cannot do",
+            "select_columns cannot change field types" if typed else
+            "the workflow spells a listed field in more than one way and saves no field list here; select_columns needs the exact name" if unsure else "the grid is reordered with *Unknown checked: fields new upstream go to the *Unknown row, which a fixed column list cannot do",
             notes=[f"Select with type changes ({', '.join(typed)}) -> rt.apply_select: text to number uses ToNumber's leading-number parse, doubles to integers round half away from zero, text is cut to the field size (see reference/semantics.md)"] if typed else [])
 
 
@@ -167,7 +194,7 @@ def filter_expression(ctx, tool: Tool) -> str:
     field = tool.text("Simple/Field")
     op = tool.text("Simple/Operator")
     operand = tool.text("Simple/Operands/Operand")
-    fref = "[" + field + "]"
+    fref = "[" + field.replace("]", "]]") + "]"
     ftype = _field_type(ctx, tool, field)
     numeric = ftype in NUMERIC_TYPES or (not ftype and re.fullmatch(r"-?\d+(\.\d+)?", operand or "") is not None)
     if op in _SIMPLE_OPS:
@@ -175,7 +202,7 @@ def filter_expression(ctx, tool: Tool) -> str:
         return f"{fref} {_SIMPLE_OPS[op]} {val}"
     q = '"' + (operand or "").replace('"', '\\"') + '"'
     ops = {"IsNull": f"IsNull({fref})", "IsNotNull": f"!IsNull({fref})", "IsEmpty": f"IsEmpty({fref})",
-           "IsNotEmpty": f"!IsEmpty({fref})", "Contains": f"Contains({fref}, {q})", "DoesNotContain": f"!Contains({fref}, {q})",
+           "IsNotEmpty": f"!IsEmpty({fref})", "Contains": f"Contains({fref}, {q})", "DoesNotContain": f"!Contains({fref}, {q})", "NotContains": f"!Contains({fref}, {q})",
            "IsTrue": f"{fref}", "IsFalse": f"!{fref}"}
     if op in ops:
         return ops[op]
@@ -212,16 +239,32 @@ def h_formula(ctx, tool: Tool, p: ToolPlan) -> None:
     up = _one_input(ctx, tool)
     exprs = {}
     errors = []
+    steps = []                       # (field, translated code, type arguments) in the saved order
+    before = {u.name.lower(): u for u in upstream_fields(ctx, tool)}
     for f in _formula_fields(tool):
+        had = before.get(f["field"].lower())
+        if had is not None:
+            f["field"] = had.name
+        if had is not None and had.type and (had.type, had.size) != (f["type"], f["size"]):
+            # a formula on a field that exists already keeps that field's own type, whatever type the formula saved
+            p.notes.append(f"{f['field']} exists already: it keeps its type {had.type}{f' ({had.size})' if had.size else ''} (the formula saved {f['type'] or 'none'})")
+            f.update(type=had.type, size=had.size, scale=had.scale)
         em = _formula_expr(ctx, p, f["field"], f["expression"])
         if em is None:
             errors.append(f"{f['field']}: {p.formulas[-1]['error']}")
             continue
+        before.setdefault(f["field"].lower(), FieldInfo(f["field"], f["type"], f["size"], f["scale"]))
         exprs[f["field"]] = _wrap(ctx, "formula", em.code, _type_args(f["type"], f["size"], f["scale"]))
+        steps.append((f["field"], em.code, _type_args(f["type"], f["size"], f["scale"])))
     if errors:
         raise Stub("expressions not translated: " + "; ".join(errors))
     if not exprs:
         raise Stub("no formula fields")
+    if len(steps) > len(exprs):      # the formula component has one expression per field
+        body = "out = in0.copy()\n" + "\n".join(f"out[{f!r}] = rt.formula(out, lambda df, rt: {code}{args})" for f, code, args in steps) + "\nreturn out"
+        _single(ctx, tool, p, body, "one field is computed more than once, and `formula` keeps one expression per field", ins=[up],
+                notes=["Formula -> rt.formula, one line per expression, in order: a later expression on the same field reads the earlier result"])
+        return
     name = ctx.asset_name(tool, "Output")
     p.outputs["Output"] = name
     p.registry = ["formula"]
@@ -306,7 +349,7 @@ def h_sample(ctx, tool: Tool, p: ToolPlan) -> None:
 
 def h_sort(ctx, tool: Tool, p: ToolPlan) -> None:
     up = _one_input(ctx, tool)
-    keys = [(f.get("field"), f.get("order", "Ascending").lower().startswith("asc")) for f in tool.config.findall("SortInfo/Field")]
+    keys = [(_spell(ctx, tool, f.get("field")), f.get("order", "Ascending").lower().startswith("asc")) for f in tool.config.findall("SortInfo/Field")]
     if not keys:
         raise Stub("no sort fields")
     types = [_field_type(ctx, tool, k) for k, _ in keys]
@@ -344,7 +387,7 @@ def h_sort(ctx, tool: Tool, p: ToolPlan) -> None:
 
 def h_unique(ctx, tool: Tool, p: ToolPlan) -> None:
     up = _one_input(ctx, tool)
-    fields = _names(tool, "UniqueFields/Field")
+    fields = [_spell(ctx, tool, f) for f in _names(tool, "UniqueFields/Field")]
     p.registry = ["unique_dedup"]
     for anchor in _anchors(ctx, tool, "Unique"):
         name = ctx.asset_name(tool, anchor)
@@ -437,8 +480,18 @@ def h_union(ctx, tool: Tool, p: ToolPlan) -> None:
         raise Stub("an input comes from a tool that produces no asset")
     mode = tool.text("Mode") or "ByName"
     common = (tool.text("ByName_OutputMode") or "All") != "All"
-    if mode == "Manual":
-        raise Stub("Union with a manual field mapping is not converted")
+    if mode.startswith("Manual"):
+        saved = {m.get("name", ""): {f.get("name", ""): int(f.get("column")) for f in m.findall("RecordInfo/Field") if (f.get("column") or "").isdigit()}
+                 for m in tool.config.findall("MultiMetaInfo/MetaInfo")}
+        names = [c.name or "#1" for c, _ in conns]
+        if any(not saved.get(n) for n in names):
+            raise Stub("Union with a manual field mapping that is not saved for every input")
+        frames = "[" + ", ".join(f"in{i}" for i in range(len(ins))) + "]"
+        _single(ctx, tool, p, f"return rt.union_manual({frames}, {[saved[n] for n in names]!r})", "dataframe_union matches by name or by position only", ins=ins,
+                notes=["Union (manual mapping) -> rt.union_manual: fields with the same saved column number go together, and the first input names them"])
+        return
+    if mode not in ("ByName", "ByPos"):
+        raise Stub(f"Union mode {mode!r} is not converted")
     if len(ins) <= 10:
         name = ctx.asset_name(tool, "Output")
         p.outputs["Output"] = name
@@ -661,6 +714,8 @@ def h_summarize(ctx, tool: Tool, p: ToolPlan) -> None:
     registry_ok = summarize_registry_null_safe() and (groups and numeric_ok and all(_SUMM_REGISTRY.get(a) for _, a, _, _ in others)
                                                    and [a for a in acts if a[1] == "GroupBy"] == acts[: len(groups)])
     if registry_ok:
+        groups = [(_spell(ctx, tool, f), n) for f, n in groups]
+        others = [(_spell(ctx, tool, f), a, n, x) for f, a, n, x in others]
         name = ctx.asset_name(tool, "Output")
         p.outputs["Output"] = name
         aggs = {n: {"col": f, "agg": _SUMM_REGISTRY[a]} for f, a, n, _ in others}
@@ -698,7 +753,8 @@ def h_transpose(ctx, tool: Tool, p: ToolPlan) -> None:
     keys = _names(tool, "KeyFields/Field")
     data = [f.get("field") for f in tool.config.findall("DataFields/Field") if f.get("selected", "False").lower() == "true" and f.get("field") != "*Unknown"]
     unknown = any(f.get("field") == "*Unknown" and f.get("selected", "False").lower() == "true" for f in tool.config.findall("DataFields/Field"))
-    expr = repr(data) + (f" + [c for c in in0.columns if c not in {keys + data!r}]" if unknown else "")
+    listed = [f.get("field") for f in tool.config.findall("DataFields/Field") if f.get("field") != "*Unknown"]
+    expr = repr(data) + (f" + [c for c in in0.columns if c not in {keys + [f for f in listed if f not in keys]!r}]" if unknown else "")
     _single(ctx, tool, p, f"return rt.transpose(in0, {keys!r}, {expr})",
             "the registry's transpose is a matrix transpose and unpivot (melt) is column-major; Alteryx Transpose is row-major Name/Value",
             notes=["Transpose -> rt.transpose: each input row's data fields become Name/Value rows, in row order"])
@@ -770,8 +826,9 @@ def h_find_replace(ctx, tool: Tool, p: ToolPlan) -> None:
         fields = [f.get("field") for f in tool.config.findall("ReplaceAppendFields/Field") if f.get("selected", "True").lower() == "true"]
         call = f"append_fields={fields!r}"
     _single(ctx, tool, p, f"return rt.find_replace(in0, in1, {tool.text('FieldSearch')!r}, {tool.text('FieldFind')!r}, {mode!r}, case_insensitive={nocase!r}, whole_word={whole!r}, {call})",
-            "find_replace matches whole values only, case-sensitively, and has no append mode", ins=[f_in, r_in], todo=True)
-    p.todos.append("when several lookup rows match, the first in R order wins (Alteryx's docs do not say)")
+            "find_replace matches whole values only, case-sensitively, and has no append mode", ins=[f_in, r_in],
+            notes=["Find Replace -> rt.find_replace: when several lookup rows match, the first in the R input's order wins (UNCONFIRMED)"
+                   + ("; several finds in one text are replaced in one pass from left to right" if tool.flag("ReplaceMultipleFound") else "")])
 
 
 def h_text_to_columns(ctx, tool: Tool, p: ToolPlan) -> None:
@@ -785,8 +842,11 @@ def h_text_to_columns(ctx, tool: Tool, p: ToolPlan) -> None:
     shape_rows = cfg is not None and cfg.find("ErrorHandling") is None and cfg.find("RootName") is None
     to_rows = tool.flag("SplitToRows") if (cfg is not None and cfg.find("SplitToRows") is not None) else shape_rows
     flags = int(tool.attr("Flags", "value") or "0")
-    root = tool.text("RootName") or field
-    extra = {"0": "leave"}.get(str(flags), "leave")
+    # an empty root name gives columns called 1, 2, 3 (public workflows then read [1])
+    root = field if cfg is None or cfg.find("RootName") is None else tool.text("RootName").strip()
+    # ErrorHandling: Last keeps the extra text in the last column; Warn and Ignore drop it; Error stops the run
+    how = (tool.text("ErrorHandling") or "Last").lower()
+    extra = "leave" if how == "last" else ("error" if how == "error" else "drop")
     if flags not in (0,):
         p.todos.append(f"Flags={flags}: the advanced options (ignore delimiters in quotes / single quotes / parentheses / "
                        "brackets, skip empty columns) are saved as bits whose values are not documented, so none is applied")
@@ -1006,19 +1066,50 @@ def h_message(ctx, tool: Tool, p: ToolPlan) -> None:
     p.notes.append("Message / Test tool: no output; reproduce a check that stops the run as a Dagster asset check")
 
 
+# The stock Cleanse macro saves its answers under the names of its interface tools. What each one is: the labels and formulas
+# inside Cleanse.yxmc.
+_CLEANSE = {"Check Box (84)": "replace_null_str", "Check Box (117)": "replace_null_num", "Check Box (15)": "trim", "Check Box (109)": "collapse_ws",
+            "Check Box (122)": "remove_all_ws", "Check Box (53)": "remove_letters", "Check Box (58)": "remove_numbers", "Check Box (70)": "remove_punct"}
+_CLEANSE_KNOWN = {*_CLEANSE, "List Box (11)", "Check Box (77)", "Drop Down (81)", "Check Box (135)", "Check Box (136)"}
+
+
 def h_cleanse_macro(ctx, tool: Tool, p: ToolPlan) -> None:
-    vals = {v.get("name", ""): (v.text or "") for v in tool.config.findall("Value")}
-    fields = []
-    for v in vals.values():
-        found = re.findall(r'"([^"]+)"', v)
-        if len(found) >= 1 and "," in v:
-            fields = found
-            break
-    fexpr = repr(fields) if fields else "[c for c in in0.columns]"
-    _single(ctx, tool, p, f"return rt.data_cleansing(in0, {fexpr})",
-            "data_cleansing fills every numeric column, casts trimmed numbers to text and cannot remove tabs, letters or numbers", todo=True)
-    p.todos.append("Data Cleansing options are saved as interface values whose names are not documented "
-                   f"({', '.join(f'{k}={v[:30]!r}' for k, v in list(vals.items())[:8])}): the asset applies the defaults (replace nulls, trim); set the other options in rt.data_cleansing")
+    vals = {v.get("name", ""): (v.text or "").strip() for v in tool.config.findall("Value")}
+    on = {k: v.lower() == "true" for k, v in vals.items()}
+    fields = re.findall(r'"([^"]+)"', vals.get("List Box (11)", ""))
+    opts = {arg: on[k] for k, arg in _CLEANSE.items() if k in on}
+    if on.get("Check Box (77)"):
+        case = vals.get("Drop Down (81)", "").lower()
+        if case in ("upper", "lower", "title"):
+            opts["case"] = case
+        else:
+            p.todos.append(f"Data Cleansing modify case is on with {vals.get('Drop Down (81)', '')!r}: not upper, lower or title, so it is not applied")
+    rows, cols = on.get("Check Box (135)", False), on.get("Check Box (136)", False)
+    if rows and cols:
+        opts["remove_null_rows"] = opts["remove_null_cols"] = True
+    elif rows or cols:
+        p.todos.append("Data Cleansing removes either the rows or the columns that are all Null, and the saved option does not say which: "
+                       "set remove_null_rows or remove_null_cols in rt.data_cleansing")
+    if "List Box (11)" not in vals:
+        p.todos.append("the fields to cleanse are not saved: every field is cleansed")
+    other = sorted(set(vals) - _CLEANSE_KNOWN)
+    if other:
+        p.todos.append(f"Data Cleansing has options this converter does not know ({', '.join(other)}): not applied")
+    default = {"replace_null_str": True, "replace_null_num": True, "trim": True}
+    args = "".join(f", {k}={v!r}" for k, v in opts.items() if v != default.get(k, False))
+    _single(ctx, tool, p, f"return rt.data_cleansing(in0, {fields!r}{args})" if "List Box (11)" in vals else f"return rt.data_cleansing(in0, list(in0.columns){args})",
+            "data_cleansing (registry) works on every row of its own upstream asset in another option order", todo=bool(p.todos),
+            notes=[f"Data Cleansing of {', '.join(fields) or 'no field'}: " + (", ".join(k for k in {**default, **opts} if {**default, **opts}[k]) or "no option on")])
+
+
+def h_xml_parse(ctx, tool: Tool, p: ToolPlan) -> None:
+    field, element = (tool.text("XMLField") or "").strip(), (tool.text("XMLElement") or "").strip()
+    if not field:
+        raise Stub("XML Parse with no field saved")
+    root, child, outer = (tool.flag(n) for n in ("ParseRoot", "ChildValues", "OuterXML"))
+    _single(ctx, tool, p, f"return rt.xml_parse(in0, {field!r}, {element or None!r}, parse_root={root!r}, child_values={child!r}, outer_xml={outer!r}, ignore_errors={tool.flag('IgnoreErrors')!r})",
+            "xml_parser (registry) maps named paths to columns; XML Parse names the fields after what it finds",
+            notes=[f"XML Parse ({'the root' if root or not element else element} of {field}{', child values' if child else ''}{', outer XML' if outer else ''}) -> rt.xml_parse; a repeated child is numbered from _2"])
 
 
 def h_select_records(ctx, tool: Tool, p: ToolPlan) -> None:
@@ -1037,7 +1128,7 @@ HANDLERS_MORE = {
     "Sample": h_sample, "Sort": h_sort, "Unique": h_unique, "RecordID": h_record_id,
     "Join": h_join, "JoinMultiple": h_join_multiple, "Union": h_union, "AppendFields": h_append,
     "Summarize": h_summarize, "CrossTab": h_crosstab, "Transpose": h_transpose, "RunningTotal": h_running_total,
-    "Tile": h_tile, "GenerateRows": h_generate_rows, "FindReplace": h_find_replace,
+    "Tile": h_tile, "GenerateRows": h_generate_rows, "FindReplace": h_find_replace, "XMLParse": h_xml_parse,
     "TextToColumns": h_text_to_columns, "RegEx": h_regex, "DateTime": h_datetime,
     "DynamicRename": h_dynamic_rename, "DynamicInput": h_dynamic_input,
     "JupyterCode": h_python_tool, "R": h_r_tool, "RunCommand": h_run_command,

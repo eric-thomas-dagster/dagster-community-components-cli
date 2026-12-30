@@ -340,3 +340,83 @@ def test_dynamic_select_and_rename_formula():
     ren = rt.dynamic_rename_formula(pd.DataFrame({"CPI : Food": [1], "b": [2]}),
                                     lambda d, r: r.iif(r.contains(d["_CurrentField_"], ":"), r.right(d["_CurrentField_"], 4), d["_CurrentField_"]))
     assert list(ren.columns) == ["Food", "b"]
+
+
+def test_find_replace_multiple_is_one_pass():
+    """Replaced text is not searched again: with VII = 7 and I = 1, a second pass would change what the first one wrote."""
+    lk = pd.DataFrame({"f": ["VII", "V", "I"], "r": ["seven I", "five", "1"]})
+    out = rt.find_replace(pd.DataFrame({"s": ["XVII V", "II", None]}), lk, "f", "s", "any", replace_field="r", replace_multiple=True)
+    assert out["s"].tolist()[:2] == ["Xseven I five", "11"] and pd.isna(out["s"].iloc[2])
+
+
+def test_data_cleansing_option_order():
+    """A blank that a removed letter leaves at an end is trimmed, because the macro trims after it removes."""
+    out = rt.data_cleansing(pd.DataFrame({"s": ["12 kg", "a  b"]}), ["s"], remove_letters=True, collapse_ws=True)
+    assert out["s"].tolist() == ["12", ""]
+
+
+def test_xml_parse():
+    df = pd.DataFrame({"id": [1, 2], "x": ['<?xml version="1.0" encoding="UTF-16"?><c><Venue>Hall</Venue><w n="1">A</w><w>B</w></c>', None]})
+    out = rt.xml_parse(df, "x", parse_root=True, child_values=True)
+    assert list(out.columns) == ["id", "x", "Venue", "w", "w_n", "w_2"]
+    assert out.loc[0, ["Venue", "w", "w_n", "w_2"]].tolist() == ["Hall", "A", "1", "B"] and out["Venue"].isna().tolist() == [False, True]
+    out = rt.xml_parse(df.head(1), "x", "w", outer_xml=True)
+    assert out["w"].tolist() == ["A", "B"] and out["w_OuterXML"].tolist() == ['<w n="1">A</w>', "<w>B</w>"]
+    with pytest.raises(Exception, match="entity"):
+        rt.xml_parse(pd.DataFrame({"x": ['<!DOCTYPE a [<!ENTITY b "c">]><a>&b;</a>']}), "x", parse_root=True)
+
+
+def test_union_manual():
+    a, b = pd.DataFrame({"id": [1], "x": ["a"], "extra": [9]}), pd.DataFrame({"key": [2], "note": ["n"]})
+    out = rt.union_manual([a, b], [{"id": 1, "x": 2}, {"key": 1, "note": 3}])
+    assert list(out.columns) == ["id", "x", "note"] and out["id"].tolist() == [1, 2]
+    assert out["x"].iloc[0] == "a" and pd.isna(out["x"].iloc[1]) and out["note"].iloc[1] == "n"
+    with pytest.raises(rt.AlteryxCaveat, match="gone"):
+        rt.union_manual([a, b], [{"gone": 1}, {"key": 1}])
+
+
+def test_a_repeated_new_field_is_numbered():
+    df = pd.DataFrame({"Name": ["Ann", "Bob"], "x": [1, 2]})
+    once = rt.regex_tool(df, "Name", "A.*", "match")
+    twice = rt.regex_tool(once, "Name", "B.*", "match")
+    assert twice["Name_Matched"].tolist() == [True, False] and twice["Name_Matched2"].tolist() == [False, True]
+    assert list(rt.running_total(rt.running_total(df, ["x"]), ["x"]).columns) == ["Name", "x", "RunTot_x", "RunTot_x_2"]
+
+
+def test_field_names_match_whatever_their_case():
+    df = pd.DataFrame({"Item": [2, 1], "Priority": ["b", "a"]})
+    assert rt.sort(df, ["item"], [True])["Item"].tolist() == [1, 2]
+    assert list(rt.apply_select(df, [{"field": "priority", "selected": True}, {"field": "*Unknown", "selected": False}]).columns) == ["Priority"]
+    j = rt.join(df, df.rename(columns={"Priority": "Store"}), ["ITEM"], ["item"], select=[{"field": "Right_item", "selected": False}, {"field": "*Unknown", "selected": True}])["Join"]
+    assert list(j.columns) == ["Item", "Priority", "Store"]
+    assert rt.formula(df, lambda r, this: r["ITEM"] + 1).tolist() == [3, 2]
+    assert rt.multi_row(df, "n", lambda row, R, this: row["ITEM"] + (R(-1, "item") or 0), create=True)["n"].tolist() == [2, 3]
+    assert rt.datetime_tool(pd.DataFrame({"d": ["16-JUN-01"]}), "D", "d/-Mon.-yy", False)["DateTime_Out"].astype(str).tolist()[0].startswith("2001-06-16")
+    assert rt.transpose(df, ["item"], ["priority", "not there"])["Name"].tolist() == ["Priority", "Priority"]
+
+
+def test_append_fields_twice_names_the_first_ones_target():
+    a = pd.DataFrame({"n": [1, 2]})
+    twice = rt.append_fields(rt.append_fields(a, a), a)
+    assert list(twice.columns) == ["n", "Target_Source_n", "Source_n"] and len(twice) == 8
+    picked = rt.append_fields(rt.append_fields(a, a), a, select=[{"field": "Target_Source_n", "selected": True, "rename": "m", "input": "Target_"}, {"field": "*Unknown", "selected": False}])
+    assert list(picked.columns) == ["m"]
+
+
+def test_boost_letter_case_classes():
+    assert rt.regex_match("Kalamazoo MI 49001", r".+\s(\u\u).*", 0) is True
+    assert rt.regex_match("ab", r"\l\L", 0) is False and rt.regex_match("aB", r"[\l][\u]", 0) is True
+
+
+def test_first_row_names_are_numbered_and_extra_columns():
+    df = pd.DataFrame([["a", None, None], [1, 2, 3]], columns=["F1", "F2", "F3"])
+    assert list(rt.dynamic_rename(df, "FirstRow").columns) == ["a", "Field_4", "Field_4_2"]
+    parts = pd.DataFrame({"x": ["a,b,c"]})
+    assert list(rt.text_to_columns(parts, "x", ",", 2, root="").columns) == ["x", "1", "2"]
+    assert rt.text_to_columns(parts, "x", ",", 2, extra="drop")["x2"].tolist() == ["b"]
+
+
+def test_join_moves_a_taken_right_name_on():
+    left, right = pd.DataFrame({"k": [1], "x": ["l"]}), pd.DataFrame({"k": [1], "Right_x": ["old"], "x": ["r"]})
+    out = next(iter(rt.join(left, right, ["k"], ["k"]).values()))
+    assert out.columns.is_unique and out["Right_x"].tolist() == ["r"] and out["Right_Right_x"].tolist() == ["old"]

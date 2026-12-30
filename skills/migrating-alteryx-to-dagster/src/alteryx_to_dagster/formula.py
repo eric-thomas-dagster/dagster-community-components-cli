@@ -30,9 +30,9 @@ _TOKEN_RE = re.compile(
   | (?P<bcomment>/\*.*?\*/)
   | (?P<num>(?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?)
   | (?P<str>"[^"]*"|'[^']*')
-  | (?P<field>\[[^\[\]]*\])
+  | (?P<field>\[[^\[\]]*\](?!\])|\[(?:[^\]]|\]\])*\])
   | (?P<op><>|!=|==|<=|>=|&&|\|\||[-+*/%=<>!(),])
-  | (?P<name>[A-Za-z_][A-Za-z_0-9.]*)
+  | (?P<name>[^\W\d][\w.]*)
     """,
     re.X | re.S,
 )
@@ -263,7 +263,7 @@ class _Parser:
         if t.kind == "kw" and t.text in ("true", "false"):
             return Bool(t.text == "true")
         if t.kind == "field":
-            inner = t.text[1:-1]
+            inner = t.text[1:-1].replace("]]", "]")       # a ] inside a field name is written ]]
             m = _ROWREF.match(inner)
             if m:
                 off = int(m.group(2))
