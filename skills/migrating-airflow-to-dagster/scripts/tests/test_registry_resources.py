@@ -119,7 +119,7 @@ def test_http_operator_is_http_resource_plus_a_plain_call_run_against_a_server(t
            tf={"endpoint": "v1/items", "data": {"a": "1"}, "headers": {"X-T": "y"}, "http_conn_id": "partner_api"})
     rep = _convert(tmp_path, ir_of(t), "pkg_rr_http")["dags"]["d1"]
     assert rep["output"] == "components" and rep["resource_types"] == ["HTTPResourceComponent"] and rep["registry_resources"] == ["partner_api"]
-    assert "dagster-community-components>=0.10.232" in rep["requirements"] and "requests" in rep["requirements"]
+    assert "dagster-community-components>=0.10.328" in rep["requirements"] and "requests" in rep["requirements"]
     yml = (tmp_path / "pkg_rr_http" / "defs" / "registry_resources" / "defs.yaml").read_text(encoding="utf-8")
     assert "HTTPResourceComponent" in yml and "{{ env.PARTNER_API_BASE_URL }}" in yml and 'auth_header_env_var: "PARTNER_API_AUTH_HEADER"' in yml
     assert any("auth_header_env_var" in c["reason"] for c in rep["caveats"])                     # the credential variable is named, never its value
@@ -150,13 +150,13 @@ class _Fake:
         self.calls = []
 
 
-def test_databricks_run_now_is_databricks_jobs_resource_run_against_a_fake_client(tmp_path, monkeypatch, reg207):
+def test_databricks_run_now_is_databricks_resource_run_against_a_fake_client(tmp_path, monkeypatch, reg207):
     t = op("job", "DatabricksRunNowOperator", args={"databricks_conn_id": "dbx", "json": {"job_id": "42", "notebook_params": {"d": "1"}}, "wait_for_termination": True},
            tf={"json": {"job_id": "42", "notebook_params": {"d": "1"}}, "databricks_conn_id": "dbx"})
     rep = _convert(tmp_path, ir_of(t), "pkg_rr_dbx")["dags"]["d1"]
-    assert rep["resource_types"] == ["DatabricksJobsResourceComponent"] and "databricks-sdk" in rep["requirements"]
+    assert rep["resource_types"] == ["DatabricksResourceComponent"] and "dagster-databricks" in rep["requirements"]
     yml = (tmp_path / "pkg_rr_dbx" / "defs" / "registry_resources" / "defs.yaml").read_text(encoding="utf-8")
-    assert 'resource_key: "dbx__jobs"' in yml and "workspace_token_env_var: \"DBX_TOKEN\"" in yml and "{{ env.DBX_HOST }}" in yml
+    assert 'resource_key: "dbx__jobs"' in yml and "token_env_var: \"DBX_TOKEN\"" in yml and "{{ env.DBX_HOST }}" in yml
     monkeypatch.setenv("DBX_HOST", "https://h.example")
     monkeypatch.setenv("DBX_TOKEN", "tok")
     fake = _Fake()
@@ -174,8 +174,8 @@ def test_databricks_run_now_is_databricks_jobs_resource_run_against_a_fake_clien
             @staticmethod
             def get_run(run_id):                                       # 0.10.206 polls `jobs.get_run` itself (0.10.194 used the SDK's wait helper)
                 return type("Run", (), {"state": State, "run_page_url": "http://u"})()
-    from dagster_community_components.resources.databricks_jobs_resource.component import DatabricksJobsResource
-    monkeypatch.setattr(DatabricksJobsResource, "_client", lambda self: Client)
+    dbx = pytest.importorskip("dagster_databricks")
+    monkeypatch.setattr(dbx.DatabricksClientResource, "get_client", lambda self: type("C", (), {"workspace_client": Client})())
     _run(_load(tmp_path, "pkg_rr_dbx"), "d1__job")
     assert fake.calls == [{"job_id": 42, "notebook_params": {"d": "1"}}]
 
@@ -202,10 +202,9 @@ def test_bucket_lifecycle_operators_use_the_bucket_resources(tmp_path, reg207):
            op("rm", "S3DeleteBucketOperator", up=["gmk"], args={"aws_conn_id": "aws_x", "bucket_name": "nb", "force_delete": True}, tf={"bucket_name": "nb", "aws_conn_id": "aws_x"}),
            op("grm", "GCSDeleteBucketOperator", up=["rm"], args={"gcp_conn_id": "g", "bucket_name": "gb"}, tf={"bucket_name": "gb"})]
     rep = _convert(tmp_path, ir_of(*ops), "pkg_rr_bkt")["dags"]["d1"]
-    assert rep["resource_types"] == ["GcsBucketResourceComponent", "S3BucketResourceComponent"]
+    assert rep["resource_types"] == ["GcsObjectResourceComponent", "S3ResourceComponent"]
     calls = []
     import botocore.stub  # noqa: F401  (botocore is installed with boto3)
-    import boto3
 
     class S3:
         def __init__(self):
@@ -228,8 +227,8 @@ def test_bucket_lifecycle_operators_use_the_bucket_resources(tmp_path, reg207):
             calls.append(("s3del", kw))
 
     mp = pytest.MonkeyPatch()
-    mp.setattr(boto3, "client", lambda *a, **k: S3())
-    from dagster_community_components.resources.gcs_bucket_resource.component import GcsBucketResource
+    mp.setattr("dagster_aws.s3.S3Resource.get_client", lambda self: S3())      # dagster-aws builds its client through a boto3 session, not boto3.client
+    from dagster_community_components.resources.gcs_object_resource.component import GcsObjectResource
 
     class GC:
         def bucket(self, n):
@@ -243,7 +242,7 @@ def test_bucket_lifecycle_operators_use_the_bucket_resources(tmp_path, reg207):
 
         def list_blobs(self, n):
             return []
-    mp.setattr(GcsBucketResource, "_client", lambda self: GC())
+    mp.setattr(GcsObjectResource, "_client", lambda self: GC())
     fake_google_api_core(mp)
     try:
         _run(_load(tmp_path, "pkg_rr_bkt"), "d1__grm")

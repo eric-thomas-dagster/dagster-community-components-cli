@@ -33,7 +33,7 @@ def rkey(conn: str) -> str:
     k = re.sub(r"\W", "_", str(conn))
     return f"_{k}" if k[:1].isdigit() or not k else k
 
-VERIFIED_IN = "0.10.232"
+VERIFIED_IN = "0.10.328"
 DCC_REQUIREMENT = f"dagster-community-components>={VERIFIED_IN}"
 DCC_234 = "dagster-community-components>=0.10.234"     # a plan that uses a 0.10.234 field or method (teradata import_bteq, soda strict_outcomes) also lists this
 ANNOUNCED_NOT_VERIFIED: list[str] = []
@@ -56,7 +56,7 @@ OPERATOR_MAP: list[dict[str, str]] = [
     {"operator": "BteqOperator, TeradataOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "sql_url_resource", "why": "plain SQL only (`scripts/bteq.py` reads BTEQ dot-commands; `.GOTO`, `.IMPORT`/`.EXPORT`, `.OS`, `USING`, other `.IF` keep the script attached); the connection is `<CONN>_URL`, never a password from the script", "run": "RUN 0.10.210 (SQLite stand-in, no Teradata)"},
     {"operator": "BteqOperator, TeradataOperator with BTEQ control flow", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "teradata_resource", "why": "`.IF ERRORCODE` / `ACTIVITYCOUNT` run statement by statement on `execute` (BTEQ's two codes), the script on one session (`session()`), `.IMPORT VARTEXT` blocks on `import_bteq` (read by `parse_bteq_import`); the connection is `<CONN>_HOST` / `_USER` / `_PASSWORD` names, never a password from the script", "run": "RUN 0.10.227 (recording fake Teradata connection)"},
     {"operator": "SQLExecuteQueryOperator and the database SQL operators (not Snowflake)", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "sql_url_resource", "why": "`execute` from a SQLAlchemy URL in `<CONN>_URL`; one statement per call (split in the converter)", "run": "RUN 0.10.210 (SQLite)"},
-    {"operator": "DatabricksRunNowOperator, DatabricksSubmitRunOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "databricks_jobs_resource", "why": "`run_now_and_wait` (job_id or job_name), `submit_run_and_wait`", "run": "RUN 0.10.210 (fake SDK client)"},
+    {"operator": "DatabricksRunNowOperator, DatabricksSubmitRunOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "databricks_resource", "why": "`run_now_and_wait` (job_id or job_name), `submit_run_and_wait`", "run": "RUN 0.10.328 (fake SDK client)"},
     {"operator": "DatabricksSqlOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "databricks_sql_resource", "why": "`execute` runs the statements in order on one DB-API cursor (databricks-sql-connector) and returns the rows; a handler, split_statements or output file keeps the shim", "run": "RUN 0.10.222 (recording fake connection)"},
     {"operator": "SparkSubmitOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "spark_submit_resource", "why": "spark-submit through a resource (all flags; keytab, principal, proxy_user as extra_args)", "run": "RUN 0.10.210 (stand-in binary)"},
     {"operator": "EmrAddStepsOperator, EmrCreateJobFlowOperator, EmrTerminateJobFlowOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "emr_resource", "why": "`submit_step_and_wait` (one call per step), `create_cluster_and_wait`, `terminate_cluster`", "run": "RUN 0.10.210 (botocore stubber)"},
@@ -65,8 +65,8 @@ OPERATOR_MAP: list[dict[str, str]] = [
     {"operator": "AthenaOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "athena_resource", "why": "`run_query_and_wait`", "run": "RUN 0.10.210 (botocore stubber)"},
     {"operator": "RedshiftDataOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "redshift_data_api_resource", "why": "`execute_and_wait`", "run": "RUN 0.10.210 (botocore stubber)"},
     {"operator": "BigQueryCreateEmptyDatasetOperator, BigQueryDeleteDatasetOperator, BigQueryCreateEmptyTableOperator, BigQueryDeleteTableOperator, BigQueryValueCheckOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "bigquery_ddl_resource", "why": "dataset and table DDL, scalar value check", "run": "RUN 0.10.210 (recording fake client)"},
-    {"operator": "S3CreateBucketOperator, S3DeleteBucketOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "s3_bucket_resource", "why": "bucket lifecycle", "run": "RUN"},
-    {"operator": "GCSCreateBucketOperator, GCSDeleteBucketOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "gcs_bucket_resource", "why": "bucket lifecycle (`project`, `storage_class` carried)", "run": "RUN 0.10.210 (recording fake client)"},
+    {"operator": "S3CreateBucketOperator, S3DeleteBucketOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "aws_s3_resource", "why": "bucket lifecycle", "run": "RUN 0.10.328 (recording fake client)"},
+    {"operator": "GCSCreateBucketOperator, GCSDeleteBucketOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "gcs_object_resource", "why": "bucket lifecycle (`project`, `storage_class` carried)", "run": "RUN 0.10.328 (recording fake client)"},
     {"operator": "S3 list, copy, delete, create object, upload", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "resources.py S3Resource (dagster-aws); registry aws_s3_resource is the same class", "why": "S3 API calls"},
     {"operator": "BigQueryInsertJobOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "resources.py BigQueryResource (dagster-gcp)", "why": "bigquery_ddl_resource has no query job call"},
     {"operator": "DbtCloudRunJobOperator", "shape": "plain", "verdict": "plain Python (existing shim), deliberately not on dbt_cloud_resource", "uses": "resources.py DbtCloudClientResource (dagster-dbt), disable_schedule_on_trigger=False",
@@ -89,8 +89,8 @@ OPERATOR_MAP: list[dict[str, str]] = [
 
 
 # registry component class -> registry id (the folder under resources/)
-RESOURCE_TYPE_IDS = {"HTTPResourceComponent": "http_resource", "DatabricksJobsResourceComponent": "databricks_jobs_resource", "DatabricksSqlResourceComponent": "databricks_sql_resource", "SparkSubmitResourceComponent": "spark_submit_resource",
-                     "S3BucketResourceComponent": "s3_bucket_resource", "GcsBucketResourceComponent": "gcs_bucket_resource", "SMTPResourceComponent": "smtp_resource",
+RESOURCE_TYPE_IDS = {"HTTPResourceComponent": "http_resource", "DatabricksResourceComponent": "databricks_resource", "DatabricksSqlResourceComponent": "databricks_sql_resource", "SparkSubmitResourceComponent": "spark_submit_resource",
+                     "S3ResourceComponent": "aws_s3_resource", "GcsObjectResourceComponent": "gcs_object_resource", "SMTPResourceComponent": "smtp_resource",
                      "SlackResourceComponent": "slack_resource", "SSHResourceComponent": "ssh_resource", "LambdaResourceComponent": "lambda_resource",
                      "SQLUrlResourceComponent": "sql_url_resource", "EmrResourceComponent": "emr_resource", "DataprocResourceComponent": "dataproc_resource",
                      "PubsubResourceComponent": "pubsub_resource", "AthenaResourceComponent": "athena_resource", "RedshiftDataApiResourceComponent": "redshift_data_api_resource",
@@ -167,6 +167,11 @@ def _plan(*types: str):
 
 def _res(key: str) -> str:
     return f"getattr(context.resources, {rkey(key)!r})"
+
+
+def _own(key: str) -> str:
+    """The registered resource itself. dagster-aws and dagster-databricks put their client on `context.resources.<key>`, which lacks the registry's own methods."""
+    return f"context.resources.original_resource_dict[{rkey(key)!r}]"
 
 
 def _empty(v: Any) -> bool:
@@ -662,11 +667,11 @@ def _dbx(t, a, ex):
     if not _plain_json(body):
         raise NoPlan("json is not a plain dict")
     if a.get("wait_for_termination") is False:
-        raise NoPlan("wait_for_termination=False (databricks_jobs_resource always waits for the run)")
+        raise NoPlan("wait_for_termination=False (databricks_resource always waits for the run)")
     if a.get("repair_run"):
         raise NoPlan("repair_run=True repairs the previous try's run, whose run id the retry would have to carry; repair_run_and_wait needs that id, so it is not wired from a retry")
     if a.get("cancel_previous_runs"):
-        raise NoPlan("cancel_previous_runs=True (databricks_jobs_resource does not cancel earlier runs)")
+        raise NoPlan("cancel_previous_runs=True (databricks_resource does not cancel earlier runs)")
     conn = a.get("databricks_conn_id") or "databricks_default"
     e = P.envname(conn)
     key = f"{rkey(conn)}__jobs"
@@ -674,7 +679,7 @@ def _dbx(t, a, ex):
         poll = float(a.get("polling_period_seconds") or 30)          # Airflow's default is 30 s; 0.10.206's `poll_interval_seconds` makes it carry (0.10.194 had no poll interval)
     except (TypeError, ValueError):
         raise NoPlan("polling_period_seconds is not a number")
-    cav = ["databricks_jobs_resource polls `jobs.get_run` every polling_period_seconds (30 s unless the operator sets it) and the poll timeout is set to 7 days (the step has no other limit, as the Airflow task)"]
+    cav = ["databricks_resource polls `jobs.get_run` every polling_period_seconds (30 s unless the operator sets it) and the poll timeout is set to 7 days (the step has no other limit, as the Airflow task)"]
     if run_now:
         for k in RUN_NOW_KEYS:
             if not _empty(a.get(k)):
@@ -693,7 +698,7 @@ def _dbx(t, a, ex):
             raise NoPlan("neither job_id nor job_name")
         else:
             cav.append("job_name is looked up with jobs.list(name=...): zero or several jobs with that name fail the step")
-        call = f"{_res(key)}.run_now_and_wait({', '.join(f'{k}={ex(v)}' for k, v in body.items())}, poll_timeout_seconds=604800, poll_interval_seconds={poll!r})"
+        call = f"{_own(key)}.run_now_and_wait({', '.join(f'{k}={ex(v)}' for k, v in body.items())}, poll_timeout_seconds=604800, poll_interval_seconds={poll!r})"
     else:
         for k in (*SUBMIT_TASK_KEYS, *SUBMIT_TOP_KEYS, "spark_python_task"):
             if not _empty(a.get(k)) and k != "json":
@@ -713,18 +718,18 @@ def _dbx(t, a, ex):
             top["run_name"] = t["task_id"]
         if not top.get("tasks"):
             raise NoPlan("no task to submit")
-        call = f"{_res(key)}.submit_run_and_wait({ex(top)}, poll_timeout_seconds=604800, poll_interval_seconds={poll!r})"
+        call = f"{_own(key)}.submit_run_and_wait({ex(top)}, poll_timeout_seconds=604800, poll_interval_seconds={poll!r})"
     cav.append(f"the workspace host is read from `{e}_HOST` and the token from `{e}_TOKEN` (name only; an unset token variable fails the call, an unset host fails definitions load)")
-    return Plan("DatabricksJobsResourceComponent", key, {"workspace_host": "{{ env." + e + "_HOST }}", "workspace_token_env_var": f"{e}_TOKEN"}, call, ["databricks-sdk"],
+    return Plan("DatabricksResourceComponent", key, {"host": "{{ env." + e + "_HOST }}", "token_env_var": f"{e}_TOKEN"}, call, ["dagster-databricks"],
                 conn_env=[f"{e}_HOST", f"{e}_TOKEN"], caveats=cav)
 
 
 @_plan("DatabricksNotebookOperator", "DatabricksTaskOperator")
 def _dbx_notebook(t, a, ex):
-    """A notebook (or a task_config) run as a one-off run: the same runs/submit body the operator builds, sent through databricks_jobs_resource.submit_run_and_wait."""
+    """A notebook (or a task_config) run as a one-off run: the same runs/submit body the operator builds, sent through databricks_resource.submit_run_and_wait."""
     _handler_ok(t)
     if a.get("wait_for_termination") is False:
-        raise NoPlan("wait_for_termination=False (databricks_jobs_resource always waits for the run)")
+        raise NoPlan("wait_for_termination=False (databricks_resource always waits for the run)")
     for k in ("notebook_path", "source", "notebook_params", "notebook_packages", "task_config", "new_cluster", "existing_cluster_id", "job_cluster_key"):
         a.get(k)                                                  # read: dbx_body carries them (job_cluster_key is refused by the shim's check)
     conn = a.get("databricks_conn_id") or "databricks_default"
@@ -735,10 +740,10 @@ def _dbx_notebook(t, a, ex):
     except (TypeError, ValueError):
         raise NoPlan("polling_period_seconds is not a number")
     body = P.dbx_body(t)
-    call = f"{_res(key)}.submit_run_and_wait({ex(body)}, poll_timeout_seconds=604800, poll_interval_seconds={poll!r})"
+    call = f"{_own(key)}.submit_run_and_wait({ex(body)}, poll_timeout_seconds=604800, poll_interval_seconds={poll!r})"
     cav = ["the notebook is submitted as a one-task runs/submit body (what the operator itself sends); the run's result is the step's value",
            f"the workspace host is read from `{e}_HOST` and the token from `{e}_TOKEN` (name only)"]
-    return Plan("DatabricksJobsResourceComponent", key, {"workspace_host": "{{ env." + e + "_HOST }}", "workspace_token_env_var": f"{e}_TOKEN"}, call, ["databricks-sdk"],
+    return Plan("DatabricksResourceComponent", key, {"host": "{{ env." + e + "_HOST }}", "token_env_var": f"{e}_TOKEN"}, call, ["dagster-databricks"],
                 conn_env=[f"{e}_HOST", f"{e}_TOKEN"], caveats=cav)
 
 
@@ -822,11 +827,11 @@ def _s3_bucket(t, a, ex):
     conn = a.get("aws_conn_id") or "aws_default"
     key = f"{rkey(conn)}__bucket"
     if t["type"] == "S3CreateBucketOperator":
-        call = f"{_res(key)}.ensure_bucket({ex(a.get('bucket_name'))}, {ex(a.get('region_name'))})"
+        call = f"{_own(key)}.ensure_bucket({ex(a.get('bucket_name'))}, {ex(a.get('region_name'))})"
     else:
-        call = f"{_res(key)}.delete_bucket({ex(a.get('bucket_name'))}, {bool(a.get('force_delete'))!r})"
-    return Plan("S3BucketResourceComponent", key, {}, call, ["boto3"],
-                caveats=["s3_bucket_resource uses boto3's default credential chain (no key fields are written: an unset variable named there fails the run); delete_bucket on an absent bucket succeeds"])
+        call = f"{_own(key)}.delete_bucket({ex(a.get('bucket_name'))}, {bool(a.get('force_delete'))!r})"
+    return Plan("S3ResourceComponent", key, {}, call, ["dagster-aws"],
+                caveats=["aws_s3_resource uses boto3's default credential chain (no key fields are written: an unset variable named there fails the run); delete_bucket on an absent bucket succeeds"])
 
 
 @_plan("GCSCreateBucketOperator", "GCSDeleteBucketOperator")
@@ -846,7 +851,7 @@ def _gcs_bucket(t, a, ex):
         call = f"{_res(key)}.ensure_bucket({', '.join(kw)})"
     else:
         call = f"{_res(key)}.delete_bucket({ex(a.get('bucket_name'))}, {bool(a.get('force', True))!r})"
-    return Plan("GcsBucketResourceComponent", key, {}, call, ["google-cloud-storage"], caveats=["gcs_bucket_resource uses Google's default credentials (GOOGLE_APPLICATION_CREDENTIALS)"])
+    return Plan("GcsObjectResourceComponent", key, {}, call, ["google-cloud-storage"], caveats=["gcs_object_resource uses Google's default credentials (GOOGLE_APPLICATION_CREDENTIALS)"])
 
 
 # ---------------------------------------------------------------------------------------------------------------------

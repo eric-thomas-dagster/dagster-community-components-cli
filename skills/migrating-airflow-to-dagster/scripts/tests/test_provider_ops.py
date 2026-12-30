@@ -450,7 +450,7 @@ def test_databricks_run_now_and_submit_post_the_same_json_and_wait(tmp_path):
     rep, mod = _convert_and_load(tmp_path, ir_of(now, sub_), "pkg_dbx")
     assert dg.materialize([mod.t_now, mod.t_sub], resources={"databricks_default": res_}, tags={"airflow/logical_date": "2026-07-02T05:00:00+00:00"}).success
     assert posts == [("POST", "/api/2.1/jobs/run-now", {"job_id": 77, "notebook_params": {"day": "2026-07-02"}}),
-                     ("POST", "/api/2.1/jobs/runs/submit", {"run_name": "adhoc", "notebook_task": {"notebook_path": "/Shared/x"}})]
+                     ("POST", "/api/2.1/jobs/runs/submit", {"run_name": "adhoc", "tasks": [{"task_key": "adhoc", "notebook_task": {"notebook_path": "/Shared/x"}}]})]
     assert len(waits) == 1 and waits[0]["databricks_run_id"] == 55 and waits[0]["poll_interval_sec"] == 20.0      # the submit run does not wait
     from dagster_databricks import DatabricksClient
     from databricks.sdk.core import ApiClient
