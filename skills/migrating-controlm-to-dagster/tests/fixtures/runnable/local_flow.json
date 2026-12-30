@@ -19,7 +19,7 @@
     },
     "Transform": {
       "Type": "Job:Command",
-      "Command": "mkdir -p %%WORK/out && cp %%WORK/in/input.csv %%WORK/out/data_%%$ODATE.csv && cp %%WORK/in/input.csv %%WORK/out/fixed.csv"
+      "Command": "mkdir -p %%WORK/out && cp %%WORK/in/input.csv %%WORK/out/data_%%$ODATE..csv && cp %%WORK/in/input.csv %%WORK/out/fixed.csv"
     },
     "LoadDb": {
       "Type": "Job:Database:SQLScript",

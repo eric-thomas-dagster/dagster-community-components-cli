@@ -15,6 +15,7 @@ Calendars: the DEFCAL XML export (`exportdefcal`) or a JSON calendars file (`Cal
 `IncludedDates`). Named calendars that are referenced but not supplied are reported by the converter.
 """
 
+import copy
 import json
 import re
 from pathlib import Path
@@ -22,6 +23,7 @@ from pathlib import Path
 from defusedxml import ElementTree as ET
 
 from .model import Action, Calendar, Condition, ConnectionProfile, Folder, Job, Model, OnStatement, When
+from .variables import expand_user
 
 # ---------------------------------------------------------------------------------------------------------------- types
 
@@ -72,20 +74,19 @@ def _when_from_json(d: dict) -> When:
     cc = d.get("ConfirmationCalendars") or {}
     if isinstance(cc, dict):
         w.confirmation_calendar = cc.get("Calendar", "")
-        w.confirmation_policy = cc.get("ExceptionPolicy", "") + (f" shift {cc['ShiftBy']}" if cc.get("ShiftBy") else "")
+        w.confirmation_policy = cc.get("ExceptionPolicy", "") + (f" shift {cc['ShiftBy']}" if str(cc.get("ShiftBy") or "0").strip("+-0") else "")
     w.specific_dates = [str(x) for x in d.get("SpecificDates", [])]
     w.schedule = d.get("Schedule", "")
     w.start_date = str(d.get("StartDate", ""))
     w.end_date = str(d.get("EndDate", ""))
-    if d.get("ActivePeriod") is False:     # StartDate..EndDate is then the INACTIVE period
-        w.start_date, w.end_date = "", ""
-        w.schedule = w.schedule or ""
+    w.inactive = str(d.get("ActivePeriod", "")).lower() == "false"      # StartDate..EndDate is then the period it does not run
     w.from_time = str(d.get("FromTime", ""))
     w.to_time = str(d.get("ToTime", ""))
     rbc = d.get("RuleBasedCalendars") or {}
     if isinstance(rbc, dict):
         w.rbc_included = [str(x) for x in rbc.get("Included", [])]
         w.rbc_excluded = [str(x) for x in rbc.get("Excluded", [])]
+        w.rbc_relation = {"A": "AND", "AND": "AND", "O": "OR", "OR": "OR"}.get(str(rbc.get("Relationship", "")).upper(), "")
     return w
 
 
@@ -224,6 +225,8 @@ def _job_from_json(name, d, folder, path, inherited, defaults_job, defaults_by_t
             continue
         if isinstance(v, dict) and "Type" in v:
             _apply_job_object(job, k, v, warnings)
+        elif k == "ReferencePath":
+            continue
         else:
             job.fields[k] = v
     # folder-level resources apply to every job of the folder
@@ -238,9 +241,13 @@ def _walk_json_folder(model, fname, fd, path, inherited, defaults_job, defaults_
     for k in ("Host", "RunAs", "Application", "SubApplication", "TimeZone", "OrderMethod"):
         if k in fd:
             inh[k] = fd[k]
-    if "Variables" in fd:
-        vs = dict(inh.get("Variables", {}))
-        for item in fd["Variables"] or []:
+    if "Variables" in fd or fd.get("_ref_defaults"):
+        vs = {}
+        for item in fd.get("_ref_defaults") or []:
+            if isinstance(item, dict):
+                vs.update({_norm_name(k): str(v) for k, v in item.items()})
+        vs.update(inh.get("Variables", {}))
+        for item in fd.get("Variables") or []:
             if isinstance(item, dict):
                 vs.update({_norm_name(k): str(v) for k, v in item.items()})
         inh["Variables"] = vs
@@ -267,8 +274,12 @@ def _walk_json_folder(model, fname, fd, path, inherited, defaults_job, defaults_
             folder_events["wait"].extend(_events(v))
         elif t == "addevents":
             folder_events["add"].extend(_events(v))
-        elif t.startswith("if") or t.startswith("notify:"):
-            folder_events["if"].append(k)
+        elif t.startswith("if"):
+            st = OnStatement(raw_type=v["Type"], status=str(v.get("CompletionStatus", "")).upper(), actions=_actions_from_if(v))
+            folder.on.append(st) if len(path) == 1 else folder_events["if"].append(k)
+        elif t.startswith("notify:"):
+            folder.notify.append({"type": v["Type"].split(":", 1)[1], **{kk: vv for kk, vv in v.items() if kk != "Type"}}) \
+                if len(path) == 1 else folder_events["if"].append(k)
     start = len(model.jobs)
     for k, v in fd.items():
         if not isinstance(v, dict) or "Type" not in v:
@@ -285,33 +296,134 @@ def _walk_json_folder(model, fname, fd, path, inherited, defaults_job, defaults_
             pass
         else:
             model.warnings.append(f"{'/'.join(path)}: object {k!r} of type {v['Type']!r} is not read by the converter")
+    if folder_events["if"]:
+        model.warnings.append(f"{'/'.join(path)}: sub-folder If / Notify objects {folder_events['if']} are not converted: a sub-folder has no run of its own")
     mine = model.jobs[start:]
+
+    def members(name, last):
+        """The job(s) a Flow entry names: a job of this folder, else the first / last jobs of a sub-folder."""
+        n = name.split(":")[-1]
+        own = [j for j in mine if j.name == n and j.path == list(path)] or [j for j in mine if j.name == n][:1]
+        if own or ":" in name:
+            return own[:1] if ":" not in name or name.split(":", 1)[0] == path[0] else []
+        inside = [j for j in mine if j.path[:len(path) + 1] == list(path) + [n]]
+        if last:
+            followed = {id(u) for j in inside for u in j.flow_up}
+            return [j for j in inside if id(j) not in followed]
+        return [j for j in inside if not j.flow_up and not j.flow_after]
+
     for seq in flows:
         for a, b in zip(seq, seq[1:]):
-            target = next((j for j in mine if j.name == b.split(":")[-1]), None)
-            if target is None:
+            targets = members(b, False)
+            if not targets:
                 model.warnings.append(f"{'/'.join(path)}: Flow names {b!r}, which is not a job of this folder")
                 continue
-            target.flow_after.append(a)
+            ups = members(a, True)
+            if not ups and ":" not in a:
+                model.warnings.append(f"{'/'.join(path)}: Flow names {a!r}, which is not a job of this folder")
+                continue
+            for t in targets:
+                if ups:
+                    t.flow_up.extend(u for u in ups if u is not t)
+                    t.flow_after.extend(u.name for u in ups if u is not t)
+                else:
+                    t.flow_after.append(a)
     if folder_events["wait"] or folder_events["add"]:
-        names_after = {n for j in mine for n in j.flow_after}
+        followed = {id(u) for j in mine for u in j.flow_up}
         roots = [j for j in mine if not j.flow_after and not j.wait_for]
-        terminals = [j for j in mine if j.name not in names_after]
+        terminals = [j for j in mine if id(j) not in followed]
         for j in roots:
-            j.wait_for.extend(folder_events["wait"])
+            j.wait_for.extend(copy.copy(e) for e in folder_events["wait"])
         for j in terminals:
-            j.add_events.extend(folder_events["add"])
+            j.add_events.extend(copy.copy(e) for e in folder_events["add"])
         model.warnings.append(f"{'/'.join(path)}: folder-level events: waits applied to the folder's first jobs "
                               f"({', '.join(j.name for j in roots)}), adds to its last jobs ({', '.join(j.name for j in terminals)})")
-    if folder_events["if"]:
-        model.warnings.append(f"{'/'.join(path)}: folder-level If/Notify objects {folder_events['if']} (folder ended OK/NOTOK) "
-                              "are not converted; add an event_automation on the folder's run status by hand")
 
 
-def load_json(path, model: Model = None) -> Model:
+def _child(objs, name):
+    v = objs.get(name) if isinstance(objs, dict) else None
+    return v if isinstance(v, dict) else None
+
+
+def _expand_references(data, everything, model):
+    """A sub-folder with `ReferencePath` runs the jobs of the folder it names: copy that folder's content into it. The
+    referenced folder's variables are defaults; what the sub-folder and its parents set wins (see `_ref_defaults`)."""
+    used = {}
+
+    def find(ref):
+        node = everything
+        for part in [p for p in re.split(r"[/\\]", str(ref)) if p]:
+            node = _child(node, part)
+            if node is None:
+                return None
+        return node
+
+    def walk(name, fd, trail):
+        for k, v in list(fd.items()):
+            if not isinstance(v, dict) or str(v.get("Type", "")).lower() not in ("subfolder", "folder", "simplefolder"):
+                continue
+            ref = v.get("ReferencePath")
+            if ref:
+                src = find(ref)
+                if src is None:
+                    model.warnings.append(f"{'/'.join(trail + [k])}: ReferencePath {ref!r} is not in the files, so its jobs are unknown")
+                elif str(ref) in used.get("__stack__", []):
+                    model.warnings.append(f"{'/'.join(trail + [k])}: ReferencePath {ref!r} refers to itself")
+                    continue
+                else:
+                    used.setdefault(str(ref).strip("/\\"), []).append("/".join(trail + [k]))
+                    base = copy.deepcopy(src)
+                    keep = {kk: vv for kk, vv in base.items() if isinstance(vv, dict) and "Type" in vv}
+                    v = {**keep, **{kk: vv for kk, vv in v.items() if kk != "ReferencePath"}}
+                    v["_ref_defaults"] = base.get("Variables") or []
+                    if "When" not in v and base.get("When"):
+                        v["When"] = base["When"]
+                    fd[k] = v
+                    used.setdefault("__stack__", []).append(str(ref))
+                    walk(k, v, trail + [k])
+                    used["__stack__"].pop()
+                    continue
+            walk(k, v, trail + [k])
+
+    for name, obj in list(data.items()):
+        if isinstance(obj, dict) and str(obj.get("Type", "")).lower() in ("folder", "simplefolder"):
+            walk(name, obj, [name])
+    used.pop("__stack__", None)
+    return used
+
+
+def _finish(model):
+    """After every file is read: job keys that are unique, and condition names with their variables filled in."""
+    by_key = {}
+    for j in model.jobs:
+        by_key.setdefault((j.folder, j.name), []).append(j)
+    for js in by_key.values():
+        if len(js) > 1:                       # every one of them uses its whole path, so no name depends on the file's order
+            seen = {}
+            for j in js:
+                k = "/".join(j.path + [j.name])
+                seen[k] = seen.get(k, 0) + 1
+                j.key_ = k if seen[k] == 1 else f"{k}#{seen[k]}"
+    for j in model.jobs:
+        j.server = model.folders[j.folder].server if j.folder in model.folders else ""
+        for c in j.wait_for + j.add_events + j.delete_events:
+            c.name = expand_user(c.name, j)
+        for st in j.on:
+            for a in st.actions:
+                for k in ("Event", "Job", "Folder"):
+                    if isinstance(a.fields.get(k), str):
+                        a.fields[k] = expand_user(a.fields[k], j)
+    return model
+
+
+def load_json(path, model: Model = None, everything: dict = None) -> Model:
+    alone = model is None
     model = model or Model()
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
     model.sources.append(Path(path).name)
+    templates = _expand_references(data, copy.deepcopy({**(everything or {}), **data}), model)
+    for ref, users in templates.items():
+        model.referenced.setdefault(ref, []).extend(users)
     defaults = data.get("Defaults", {}) or {}
     inherited = {k: v for k, v in defaults.items() if not isinstance(v, dict) or k == "When"}
     inherited["When"] = _when_from_json(defaults.get("When", {}))
@@ -341,7 +453,7 @@ def load_json(path, model: Model = None) -> Model:
                                              dates=_iso_dates(obj.get("IncludedDates") or obj.get("Dates") or []))
         else:
             model.warnings.append(f"top-level object {name!r} of type {obj.get('Type')!r} is not read by the converter")
-    return model
+    return _finish(model) if alone else model
 
 
 def _iso_dates(values) -> list:
@@ -367,7 +479,7 @@ KNOWN_JOB_ATTRS = {
     "PARENT_FOLDER", "PARENT_TABLE", "JOBISN", "CREATION_USER", "CREATION_DATE", "CREATION_TIME", "CHANGE_USERID",
     "CHANGE_DATE", "CHANGE_TIME", "VERSION_OPCODE", "IS_CURRENT_VERSION", "VERSION_SERIAL", "VERSION_HOST", "MULTY_AGENT",
     "SYSDB", "AUTOARCH", "USE_INSTREAM_SCRIPT", "SCRIPT_FILE_NAME", "RULE_BASED_CALENDAR_RELATIONSHIP", "PREVENTNCT2",
-    "OPTION", "PAR", "FROM_PROCEDURES", "CONFIRM_REQUIRED", "RUN_AS_DUMMY", "INTERVAL_SEQUENCE", "SPECIFIC_TIMES",
+    "OPTION", "PAR", "HOST", "CALENDAR", "ADJUST_COND", "MAXDAYS", "MAXRUNS", "AUTO_ARCHIVE", "FROM_PROCEDURES", "CONFIRM_REQUIRED", "RUN_AS_DUMMY", "INTERVAL_SEQUENCE", "SPECIFIC_TIMES",
     "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
 }
 
@@ -390,9 +502,12 @@ def _when_from_xml(a: dict) -> When:
     w.month_days_calendar = a.get("DAYSCAL", "")
     w.week_days_calendar = a.get("WEEKSCAL", "")
     w.confirmation_calendar = a.get("CONFCAL", "")
-    w.confirmation_policy = a.get("SHIFT", "")
+    w.confirmation_policy = a.get("SHIFT", "") + (f" shift {a['SHIFTNUM']}" if str(a.get("SHIFTNUM") or "0").strip("+-0") else "")
+    w.rbc_relation = {"A": "AND", "AND": "AND", "O": "OR", "OR": "OR"}.get(str(a.get("RULE_BASED_CALENDAR_RELATIONSHIP", "")).upper(), "")
     w.start_date = a.get("ACTIVE_FROM", "")
     w.end_date = a.get("ACTIVE_TILL", "")
+    if a.get("CALENDAR") and not w.month_days_calendar:
+        w.month_days_calendar = a["CALENDAR"]
     if a.get("DATE"):
         w.specific_dates = [f"{d[:2]}/{d[2:]}" for d in _csv(a["DATE"]) if len(d) == 4]
     w.from_time = a.get("TIMEFROM", "")
@@ -410,11 +525,13 @@ def _xml_on(on) -> OnStatement:
     a = on.attrib
     code = str(a.get("CODE", ""))
     st = OnStatement(raw_type="ON")
-    m = re.match(r"^\s*COMPSTAT\s*([<>=!]*)\s*(\d+)\s*$", code, re.I)
-    if code.upper() in ("OK", "NOTOK", "ANY", "*") and a.get("STMT", "*") == "*":
-        st.status = "ANY" if code in ("*", "ANY") else code.upper()
+    m = re.match(r"^\s*(?:COMPSTAT)?\s*([<>=!]*)\s*(\d+)\s*$", code, re.I)
+    if code.upper() in ("OK", "ENDEDOK", "NOTOK", "ENDEDNOTOK", "ANY", "*") and a.get("STMT", "*") == "*":
+        st.status = {"*": "ANY", "ENDEDOK": "OK", "ENDEDNOTOK": "NOTOK"}.get(code.upper(), code.upper())
+    elif m and m.group(1) in ("", "=", "==") and int(m.group(2)) == 0:
+        st.status = "OK"
     elif m:
-        st.status = (m.group(1) if m.group(1) not in ("", "=") else "") + m.group(2)
+        st.status = (m.group(1) if m.group(1) not in ("", "=", "==") else "") + m.group(2)
     else:
         st.output = code
         st.status = ""
@@ -422,12 +539,13 @@ def _xml_on(on) -> OnStatement:
         da = dict(d.attrib)
         tag = d.tag.upper()
         if tag == "DOMAIL":
-            st.actions.append(Action("mail", {"To": da.get("DEST", ""), "CC": da.get("CC_DEST", ""), "Subject": da.get("SUBJECT", ""),
+            st.actions.append(Action("mail", {"To": da.get("DEST", ""), "CC": da.get("CC_DEST", da.get("CC", "")), "Subject": da.get("SUBJECT", ""),
                                               "Message": da.get("MESSAGE", ""), "AttachOutput": da.get("ATTACH_SYSOUT", "") in ("Y", "1"),
                                               "Urgency": da.get("URGENCY", ""), "_type": "DOMAIL"}))
-        elif tag == "DOACTION":
+        elif tag in ("DOACTION", "DO"):
             act = da.get("ACTION", "").upper()
-            st.actions.append(Action({"OK": "set_ok", "NOTOK": "set_notok", "RERUN": "rerun", "SPCYC": "stop_cyclic"}.get(act, "other"),
+            st.actions.append(Action({"OK": "set_ok", "NOTOK": "set_notok", "RERUN": "rerun", "SPCYC": "stop_cyclic", "STOPCYCLIC": "stop_cyclic", "SETOK": "set_ok",
+                                      "SETERROR": "set_notok"}.get(act, "other"),
                                      {"_type": f"DOACTION {act}"}))
         elif tag in ("DOAUTOEDIT", "DOVARIABLE"):
             st.actions.append(Action("set_var", {"Variable": _norm_name(da.get("NAME", "")), "Value": da.get("VALUE", ""), "_type": tag}))
@@ -449,10 +567,70 @@ def _xml_on(on) -> OnStatement:
 
 
 def _parse_interval(v: str) -> dict:
+    m = re.match(r"^(\d{1,2}):(\d{2})$", str(v).strip())
+    if m:
+        return {"every": str(int(m.group(1)) * 60 + int(m.group(2))), "units": "Minutes"}
     m = re.match(r"^0*(\d+)([MHD])$", str(v).strip().upper())
     if not m:
         return {"every": "", "units": "Minutes"}
     return {"every": m.group(1), "units": {"M": "Minutes", "H": "Hours", "D": "Days"}[m.group(2)]}
+
+
+def _xml_plugin(job, el, appl):
+    """Plug-in jobs keep their fields in variables with a prefix (%%FTP-*, %%DB-*, %%FileWatch-*): read them as the job
+    types the converter knows. What is not recognised stays a plug-in job."""
+    v = {}
+    for c in el:
+        if c.tag.upper() in ("VARIABLE", "AUTOEDIT2", "AUTOEDIT"):
+            name, value = c.attrib.get("NAME", ""), c.attrib.get("VALUE", "")
+            if not name and "=" in c.attrib.get("EXP", ""):
+                name, value = c.attrib["EXP"].split("=", 1)
+            v[_norm_name(name).upper()] = value
+
+    def pick(*parts):
+        return next((x for k, x in v.items() if all(p in k for p in parts)), "")
+
+    if appl == "FILE_TRANS":
+        lhost, rhost = v.get("FTP-LHOST", ""), v.get("FTP-RHOST", "")
+        rows = []
+        for i in range(1, 100):
+            left, right = v.get(f"FTP-LPATH{i}", ""), v.get(f"FTP-RPATH{i}", "")
+            if not left and not right:
+                break
+            row = {"Src": left, "Dest": right, "TransferOption": "SrcToDest" if v.get(f"FTP-UPLOAD{i}", "1") == "1" else "DestToSrc",
+                   "TransferType": "Ascii" if v.get(f"FTP-TYPE{i}", "I").upper() == "A" else "Binary"}
+            if v.get(f"FTP-NEWNAME{i}"):
+                side = "Dest" if row["TransferOption"] == "SrcToDest" else "Src"
+                row[side] = row[side].rsplit("/", 1)[0] + "/" + v[f"FTP-NEWNAME{i}"].rsplit("/", 1)[-1]
+            if v.get(f"FTP-IF_EXIST{i}"):
+                row["IfExist"] = v[f"FTP-IF_EXIST{i}"]
+            rows.append(row)
+        if rows:
+            job.type = "file_transfer"
+            job.fields.update({"FileTransfers": rows, "ConnectionProfileSrc": v.get("FTP-ACCOUNT", ""), "ConnectionProfileDest": v.get("FTP-ACCOUNT", ""),
+                               "_hosts": (lhost, rhost)})
+    elif appl == "DATABASE":
+        kind = v.get("DB-EXEC_TYPE", "").lower()
+        job.fields["ConnectionProfile"] = v.get("DB-ACCOUNT", "")
+        if "script" in kind or v.get("DB-SCRPT_NAME"):
+            job.type, job.fields["SQLScript"] = "sql_script", v.get("DB-SCRPT_NAME", "")
+            job.fields["Parameters"] = [{v[k]: v.get(k.replace("-VARIABLE", "-VALUE"), "")} for k in sorted(v) if re.match(r"^DB-SCRPT_PARMS-P\d+-VARIABLE$", k)]
+        elif "stored" in kind or pick("DB-STP_"):
+            name = v.get("DB-STP_NAME", "")
+            if name:
+                job.type = "stored_procedure"
+                job.fields.update({"SPName": name, "Schema": v.get("DB-STP_SCHEM", v.get("DB-STP_SCHEMA", ""))})
+        else:
+            pieces = sorted((int(re.search(r"(\d+)", k).group(1)), x) for k, x in v.items() if re.match(r"^DB-QTXT-?N?\d+", k))
+            if pieces:
+                # some exports write the length of the text before it: 0021select ...
+                job.type, job.fields["Query"] = "embedded_query", re.sub(r"^\d{4}(?=\D)", "", "".join(x for _, x in pieces))
+    elif appl.replace("_", "") in ("FILEWATCH", "FILEWATCHER"):
+        path = pick("FILEWATCH", "PATH") or pick("FILEWATCH", "FILE_NAME")
+        if path:
+            job.type = "filewatcher_delete" if "DELETE" in pick("FILEWATCH", "MODE").upper() else "filewatcher_create"
+            job.fields.update({"Path": path, "SearchInterval": pick("FILEWATCH", "INTERVAL"), "TimeLimit": pick("FILEWATCH", "TIME", "LIMIT"),
+                               "MinimumSize": pick("FILEWATCH", "SIZE")})
 
 
 def _job_from_xml(el, folder, path, inherited, warnings) -> Job:
@@ -476,7 +654,7 @@ def _job_from_xml(el, folder, path, inherited, warnings) -> Job:
         jtype = "unknown"
     job = Job(name=a.get("JOBNAME", ""), folder=folder, path=list(path), type=jtype,
               raw_type=f"TASKTYPE={task}" + (f" APPL_TYPE={appl}" if appl else ""), source="xml", raw=a)
-    job.host = a.get("NODEID", a.get("HOSTID", inherited.get("NODEID", "")))
+    job.host = a.get("NODEID", a.get("HOSTID", a.get("HOST", inherited.get("NODEID", ""))))
     job.run_as = a.get("RUN_AS", a.get("OWNER", inherited.get("RUN_AS", "")))
     job.application = a.get("APPLICATION", inherited.get("APPLICATION", ""))
     job.sub_application = a.get("SUB_APPLICATION", inherited.get("SUB_APPLICATION", ""))
@@ -496,11 +674,15 @@ def _job_from_xml(el, folder, path, inherited, warnings) -> Job:
     unknown = sorted(k for k in a if k not in KNOWN_JOB_ATTRS)
     if unknown:
         warnings.append(f"{folder}/{job.name}: XML attributes not read: {', '.join(unknown)}")
+    if jtype == "plugin":
+        _xml_plugin(job, el, appl)
     rbcs = []
     for c in el:
         tag = c.tag.upper()
         ca = dict(c.attrib)
         if tag in ("VARIABLE", "AUTOEDIT2", "AUTOEDIT"):
+            if not ca.get("NAME") and "=" in ca.get("EXP", ""):
+                ca["NAME"], ca["VALUE"] = ca["EXP"].split("=", 1)
             job.variables[_norm_name(ca.get("NAME", ""))] = ca.get("VALUE", "")
         elif tag == "INCOND":
             job.wait_for.append(_xml_cond(c))
@@ -508,8 +690,8 @@ def _job_from_xml(el, folder, path, inherited, warnings) -> Job:
             sign = ca.get("SIGN", "+").upper()
             cond = Condition(name=ca.get("NAME", ""), date=ca.get("ODATE", "ODAT"))
             (job.add_events if sign in ("+", "ADD") else job.delete_events).append(cond)
-        elif tag == "QUANTITATIVE":
-            job.pools.append((ca.get("NAME", ""), int(ca.get("QUANT", "1") or 1)))
+        elif tag in ("QUANTITATIVE", "RESOURCE"):
+            job.pools.append((ca.get("NAME", ""), int(ca.get("QUANT", ca.get("QUANTITY", "1")) or 1)))
         elif tag == "CONTROL":
             job.locks.append((ca.get("NAME", ""), "Shared" if ca.get("TYPE", "E").upper().startswith("S") else "Exclusive"))
         elif tag == "ON":
@@ -528,14 +710,18 @@ def _job_from_xml(el, folder, path, inherited, warnings) -> Job:
         job.when.rbc_included = rbcs
     if a.get("CYCLIC", "0") in ("1", "Y"):
         ctype = str(a.get("CYCLIC_TYPE", "C")).upper()[:1]
-        if ctype == "V":
+        name = str(a.get("CYCLIC_TYPE", "")).lower()
+        ctype = "V" if name in ("intervalsequence", "interval_sequence") else "S" if name.startswith("specific") else "C" if name == "interval" else ctype
+        if ctype == "V" or (ctype == "S" and not a.get("CYCLIC_TIMES_SEQUENCE") and a.get("CYCLIC_INTERVAL_SEQUENCE")):
             job.cyclic = {"intervals": _csv(a.get("CYCLIC_INTERVAL_SEQUENCE")), "from": a.get("IND_CYCLIC", "START")}
         elif ctype == "S":
             job.cyclic = {"at": _csv(a.get("CYCLIC_TIMES_SEQUENCE")), "tolerance": a.get("CYCLIC_TOLERANCE", "")}
         else:
             job.cyclic = {**_parse_interval(a.get("INTERVAL", "")), "from": {"S": "Start", "E": "End", "T": "Target"}.get(
                 str(a.get("IND_CYCLIC", "S")).upper()[:1], "Start"), "times": a.get("MAXRERUN", "0")}
-    elif a.get("MAXRERUN") and int(a.get("MAXRERUN") or 0) > 0:
+        if a.get("INTERVAL") and not job.cyclic.get("every") and "every" in job.cyclic:
+            warnings.append(f"{folder}/{job.name}: cyclic INTERVAL {a['INTERVAL']!r} could not be read")
+    elif str(a.get("MAXRERUN") or "0").isdigit() and int(a.get("MAXRERUN") or 0) > 0:
         job.rerun_limit = {"times": a["MAXRERUN"], "every": _parse_interval(a.get("INTERVAL", "")).get("every", ""),
                            "units": _parse_interval(a.get("INTERVAL", "")).get("units", "Minutes")}
     return job
@@ -579,11 +765,25 @@ def _walk_xml_folder(model, el, path, inherited):
             _walk_xml_folder(model, c, path + [sub], inh)
         elif tag in ("VARIABLE", "AUTOEDIT2", "RULE_BASED_CALENDAR", "RULE_BASED_CALENDARS", "INCOND", "OUTCOND"):
             pass
-        elif tag in ("ON", "SHOUT", "QUANTITATIVE", "CONTROL"):
-            model.warnings.append(f"{'/'.join(path)}: folder-level <{c.tag}> is not converted (applies to the folder as a whole)")
+        elif tag in ("QUANTITATIVE", "RESOURCE", "CONTROL"):
+            pass                                                     # read below: every job of the folder takes them
+        elif tag == "ON" and len(path) == 1:
+            folder.on.append(_xml_on(c))
+        elif tag == "SHOUT" and len(path) == 1:
+            folder.notify.append({"type": "Shout:" + c.attrib.get("WHEN", ""), "Message": c.attrib.get("MESSAGE", ""),
+                                  "Destination": c.attrib.get("DEST", ""), "Time": c.attrib.get("TIME", "")})
+        elif tag in ("ON", "SHOUT"):
+            model.warnings.append(f"{'/'.join(path)}: sub-folder <{c.tag}> is not converted: a sub-folder has no run of its own")
         else:
             model.warnings.append(f"{'/'.join(path)}: XML element <{c.tag}> not read")
     mine = model.jobs[start:]
+    for c in el:
+        tag, ca = c.tag.upper(), c.attrib
+        for j in mine:
+            if tag in ("QUANTITATIVE", "RESOURCE"):
+                j.pools.append((ca.get("NAME", ""), int(ca.get("QUANT", ca.get("QUANTITY", "1")) or 1)))
+            elif tag == "CONTROL":
+                j.locks.append((ca.get("NAME", ""), "Shared" if ca.get("TYPE", "E").upper().startswith("S") else "Exclusive"))
     if folder_waits or folder_adds:
         consumers = {c.name for j in mine for c in j.wait_for}
         producers_names = {c.name for j in mine for c in j.add_events}
@@ -592,9 +792,9 @@ def _walk_xml_folder(model, el, path, inherited):
         terminals = [j for j in mine if not any(c.name in consumers for c in j.add_events)]
         del internal
         for j in roots:
-            j.wait_for.extend(folder_waits)
+            j.wait_for.extend(copy.copy(e) for e in folder_waits)
         for j in terminals:
-            j.add_events.extend(folder_adds)
+            j.add_events.extend(copy.copy(e) for e in folder_adds)
 
 
 def load_xml(path, model: Model = None) -> Model:
@@ -656,12 +856,27 @@ def load_calendars_xml(path, model: Model = None) -> Model:
 def load(paths) -> Model:
     """Load any mix of JSON definitions, XML DEFTABLE exports and calendar files into one model."""
     model = Model()
+    everything = {}
+    for p in paths:                            # a ReferencePath may name a folder of another file
+        if Path(p).suffix.lower() == ".json":
+            everything.update(json.loads(Path(p).read_text(encoding="utf-8-sig")))
     for p in paths:
         p = Path(p)
         if p.suffix.lower() == ".json":
-            load_json(p, model)
+            load_json(p, model, everything)
         elif p.suffix.lower() == ".xml":
             load_xml(p, model)
         else:
             raise ValueError(f"{p}: expected a .json (Automation API) or .xml (DEFTABLE / DEFCAL) file")
-    return model
+    for ref, users in model.referenced.items():
+        f = model.folders.get(ref)
+        if f is None:
+            continue
+        if (f.order_method or "").lower() == "manual" or f.when.is_empty():
+            # only a template: its jobs exist as the copies
+            model.jobs = [j for j in model.jobs if j.folder != ref]
+            del model.folders[ref]
+            model.warnings.append(f"{ref}: a template used by {', '.join(users)} through ReferencePath; converted as those copies only")
+        else:
+            model.warnings.append(f"{ref}: used by {', '.join(users)} through ReferencePath and also ordered by itself: converted both ways, check that it should be")
+    return _finish(model)

@@ -68,7 +68,8 @@ Cron day numbers: 0 = Sunday ... 6 = Saturday. XML `WEEKDAYS` already uses 0-6.
 | the same calendar on a job driven by an automation rule (a waiting job) | `calendar_condition: holiday` + `holidays: [<the calendar's run dates>]` on the rule: `holiday` matches a listed date, so the rule fires only on the calendar's days. Not needed when an upstream already follows the calendar and the rule has `updates_reset_cron`: no update that day, no run |
 | `RuleBasedCalendars` `Included: [R1, R2]` | one schedule per included calendar's When (a union), each with the job's FromTime; a rule-based calendar not in the export: finding |
 | both `MonthDaysCalendar` and a different `WeekDaysCalendar` | `only_on_dates` = the intersection of the two date lists (AND) or their union (OR); the full converter enforced only the first: do better and say which |
-| a named calendar plus a day rule (`D1`, `L1`, weekdays) | both: `only_on_dates` (the calendar) and the rule's `calendar_condition` on the same schedule |
+| a named calendar plus `Dn` / `Ln` | `Dn` and `Ln` count the calendar's own working days: `D1` is its first date in the month, `L1` its last. Work out those dates and list them in `only_on_dates` |
+| a named calendar plus weekdays | both: `only_on_dates` (the calendar) and the weekdays in the cron |
 | `RuleBasedCalendars` `Excluded` | `skip_dates` with the excluded dates on the schedule, else a decision-record line |
 | `ConfirmationCalendars` / `CONFCAL` + `SHIFT` | [days that move](#days-that-move-confirmation-calendars) |
 | `RULE_BASED_CALENDARS NAME="*"`, `Included: ["USE PARENT"]`, or a sub-folder with none | every rule-based calendar of the parent folder |

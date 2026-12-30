@@ -27,7 +27,7 @@ def test_spec_holds_the_facts_the_gates_check():
     eod = specs["fin_eod"]["expected"]
     assert ["FIN_EOD/LoadGL", "FIN_EOD/AggregateDaily"] in eod["order_pairs"]
     assert {"cron": "0 18 * * 1,2,3,4,5", "time_zone": "America/New_York"} in eod["schedules"]
-    assert eod["pools"] == ["glslots", "ledgerlock"] and eod["retries"] == {"FIN_EOD/LoadGL": 2}
+    assert eod["pools"] == ["glslots", "ledgerlock"] and eod["retries"] == {}
     assert any(c["text"].startswith("%%DATA_ROOT/bin/load_gl.sh") for c in eod["commands"])
     rep = specs["fin_reporting"]
     ids = [a["id"] for a in rep["accounting"]]

@@ -18,7 +18,7 @@ The full edition of this skill converts an export with scripts. Here you apply t
 
 - Every key or XML attribute you do not translate is a finding in the spec (`<FOLDER>/<job>: property <key> (<Type>) not read`), never a silent skip. The script lists every unread key; do the same with the inventory commands in [export-formats.md](export-formats.md).
 - Connection profiles: drop every field whose name contains `password` (or key, token, secret) when you copy a profile into the spec.
-- A sub-folder with `ReferencePath`: copy the referenced folder's jobs into it before anything else ([export-formats.md](export-formats.md#shared-folders-referencepath)). The script does not do this: it leaves the sub-folder empty.
+- A sub-folder with `ReferencePath`: copy the referenced folder's jobs into it before anything else ([export-formats.md](export-formats.md#shared-folders-referencepath)).
 - `Flow` entries that name no job of the folder are findings.
 - Folder-level objects: resources go on every job; `WaitForEvents` on the first jobs (no Flow predecessor, no own waits); `AddEvents` on the last jobs (no Flow successor); `If` / `Notify` describe the folder's own end ([mapping.md](mapping.md#on-do-actions-and-notifications)).
 
@@ -27,7 +27,7 @@ The full edition of this skill converts an export with scripts. Here you apply t
 1. Producers: for each condition, the jobs that add it on OK (`AddEvents`, `OUTCOND +`, `Event:Add` / `DOCOND` in an `If OK`). Jobs that add it on another status are *failure producers*.
 2. For each wait: deps on every producer (not itself). Several producers: Dagster waits for all of them (note it). Only failure producers: the waiter is started by an `event_automation` (`step_error` -> `materialize`), not by deps. No producer at all: external asset `ctm_condition/<condition in lower snake case>` and a dep on it.
 3. `Flow` `Sequence: [A, B]`: B depends on A (`OTHER_FOLDER:A` names another folder's job). Then look for loops across Flow and conditions: a loop is broken as in [mapping.md](mapping.md#order-flow-and-conditions), before you write any `deps`.
-4. `Run` / `DOFORCEJOB` actions: the target is started by an `event_automation` from the forcing job's status. Forcing a folder (no job name) starts the folder's first jobs; the rest follow by deps. A target not in the export is a finding.
+4. `Run` / `DOFORCEJOB` actions: the target is started by an `event_automation` from the forcing job's status. Forcing one job lists only that job: nothing after it is ordered. Forcing a folder (no job name) lists **all** its jobs in `asset_keys`: a materialized asset does not start the ones after it, and deps give the order inside the run. A target not in the export is a finding.
 5. Dummy jobs and `RunAsDummy: true` get no asset. Repeat until nothing changes: a dep on a Dummy is replaced by the Dummy's own deps, and the waiter also takes the Dummy's external-condition deps.
 
 ## Asset names and groups

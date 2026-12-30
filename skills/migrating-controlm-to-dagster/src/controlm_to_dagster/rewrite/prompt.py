@@ -34,7 +34,7 @@ IDIOMS = """- **One asset per job outcome.** A Control-M job that produces somet
   approval gate; say which.
 - **Resources become pools** with the same names in lower snake case (`pool=` on the asset or the component's `pool` field); list the
   `dagster instance concurrency set <pool> <n>` commands in the header with the quantities from the spec. A control (exclusive) resource is a pool of 1.
-- **Rerun limits become retry policies** (`dg.RetryPolicy(max_retries=<times>)` or the component's `retry_policy`). **On-Do actions are not steps**: mail and
+- **A Rerun action with a rerun limit becomes a retry policy; a limit without the action reruns nothing** (`dg.RetryPolicy(max_retries=<times>)` or the component's `retry_policy`). **On-Do actions are not steps**: mail and
   shout become run-status / run-failure sensors, hooks or an `event_automation` rule; "set to OK" on an exit code becomes an allowed exit code; "force job"
   becomes a sensor or a job the failure path launches; "add / delete condition" on failure becomes a failure-path dependency or sensor. Say which, per statement.
 - **Connections by name only.** SQL reads a SQLAlchemy URL from `CTM_CONN_<PROFILE NAME IN UPPER CASE>` (the converter's convention; the gate points it at a
