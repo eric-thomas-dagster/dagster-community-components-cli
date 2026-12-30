@@ -66,7 +66,7 @@ def _stubbed(service, region="us-east-1"):
 
 def test_the_mapping_table_and_resource_ids_name_real_components_of_0_10_194(reg207):
     import dagster_community_components as reg
-    assert RM.VERIFIED_IN == "0.10.232" and RM.DCC_REQUIREMENT == "dagster-community-components>=0.10.232"
+    assert RM.VERIFIED_IN == "0.10.328" and RM.DCC_REQUIREMENT == "dagster-community-components>=0.10.328"
     for typ, rid in RM.RESOURCE_TYPE_IDS.items():
         assert hasattr(reg, typ), (typ, rid)
     uses = " ".join(r["uses"] for r in RM.OPERATOR_MAP)
@@ -178,7 +178,7 @@ def test_slack_api_post_operator_is_slack_resource_with_the_bot_token_run_agains
     SlackPostResource = _mod("slack_resource").SlackPostResource
     monkeypatch.setattr(SlackPostResource, "get_client", lambda self: Client())
     _run(_load(tmp_path, "pkg194_slka"))
-    assert calls == [{"channel": "#data", "text": "hi", "blocks": None, "username": "Airflow"}]
+    assert calls == [{"channel": "#data", "text": "hi", "username": "Airflow"}]
 
 
 # ---- SSH -------------------------------------------------------------------------------------------------------------------------------
@@ -317,21 +317,22 @@ def _dbx_client(fake, listed=()):
     return Client
 
 
-def test_databricks_run_now_by_job_name_and_submit_run_from_json_use_databricks_jobs_resource(tmp_path, monkeypatch, reg207):
+def test_databricks_run_now_by_job_name_and_submit_run_from_json_use_databricks_resource(tmp_path, monkeypatch, reg207):
     ops = [op("byname", "DatabricksRunNowOperator", args={"databricks_conn_id": "dbx", "job_name": "nightly", "json": {}, "job_parameters": {"d": "1"}, "jar_params": ["a"], "spark_submit_params": ["--x"],
                                                            "polling_period_seconds": 10}),
            op("sub", "DatabricksSubmitRunOperator", up=["byname"], args={"databricks_conn_id": "dbx", "json": {"run_name": "adhoc", "tasks": [{"task_key": "t", "notebook_task": {"notebook_path": "/n"}}]}}),
            op("legacy", "DatabricksSubmitRunOperator", up=["sub"], args={"databricks_conn_id": "dbx", "json": {}, "notebook_task": {"notebook_path": "/m"}, "existing_cluster_id": "c-1", "timeout_seconds": 600})]
     rep = _convert(tmp_path, ir_of(*ops), "pkg194_dbx")["dags"]["d1"]
-    assert rep["resource_types"] == ["DatabricksJobsResourceComponent"] and rep["registry_resources"] == ["dbx__jobs"] and "databricks-sdk" in rep["requirements"]
+    assert rep["resource_types"] == ["DatabricksResourceComponent"] and rep["registry_resources"] == ["dbx__jobs"] and "dagster-databricks" in rep["requirements"]
     yml = _yml(tmp_path, "pkg194_dbx")
-    assert 'workspace_token_env_var: "DBX_TOKEN"' in yml and "{{ env.DBX_HOST }}" in yml
+    assert 'token_env_var: "DBX_TOKEN"' in yml and "{{ env.DBX_HOST }}" in yml
     assert _reason(rep, "job_name is looked up") and _reason(rep, "single-task fields") and not _reason(rep, "polling_period_seconds=10")
     monkeypatch.setenv("DBX_HOST", "https://h.example")
     monkeypatch.setenv("DBX_TOKEN", "tok")
     fake: dict = {}
-    DBR = _mod("databricks_jobs_resource").DatabricksJobsResource
-    monkeypatch.setattr(DBR, "_client", lambda self: _dbx_client(fake, listed=[33]))
+    DBR = _mod("databricks_resource")._DatabricksJobRuns
+    dbx = pytest.importorskip("dagster_databricks")
+    monkeypatch.setattr(dbx.DatabricksClientResource, "get_client", lambda self: type("C", (), {"workspace_client": _dbx_client(fake, listed=[33])})())
     for meth in ("run_now_and_wait", "submit_run_and_wait"):                  # what the generated asset passes as the poll cadence and limit
         def spy(self, *a, _orig=getattr(DBR, meth), **kw):
             fake.setdefault("poll", []).append((kw.get("poll_interval_seconds"), kw.get("poll_timeout_seconds")))

@@ -292,7 +292,7 @@ COMPONENT_META_FIELDS: dict[str, set[str]] = {
     "DbtCommandAssetComponent": {"owners", "asset_tags", "description", "kinds"},        # 0.10.227: one dbt command in a BashOperator
     "SparkSubmitAssetComponent": {"owners", "asset_tags", "description", "kinds"},       # 0.10.227: SparkSubmitOperator without templates
     "HiveQueryAssetComponent": {"owners", "asset_tags", "description", "kinds"},         # 0.10.227: HiveOperator without templates
-    "UvScriptAssetComponent": {"owners", "asset_tags", "description", "kinds"},          # 0.10.232: a virtualenv task in its own uv environment
+    "PipesPythonAssetComponent": {"owners", "asset_tags", "description", "kinds"},          # 0.10.232: a virtualenv task in its own uv environment
 }
 
 
@@ -302,7 +302,7 @@ DOP_COMPONENTS = {"SqlAssetComponent", "ShellCommandAssetComponent", "DbtCommand
                   "TriggerJobAssetComponent", "SSHAssetComponent", "TaskChainAssetComponent"}
 COMPONENT_EXEC_KIND = {"ShellCommandAssetComponent": "shell", "PythonCallableAssetComponent": "python", "WaitUntilAssetComponent": "sensor", "K8sJobAssetComponent": "kubernetes",
                        "TriggerJobAssetComponent": "dagster", "SqlAssetComponent": "sql", "EmailSendAssetComponent": "email", "DbtCommandAssetComponent": "dbt",
-                       "SparkSubmitAssetComponent": "spark", "HiveQueryAssetComponent": "hive", "UvScriptAssetComponent": "python"}
+                       "SparkSubmitAssetComponent": "spark", "HiveQueryAssetComponent": "hive", "PipesPythonAssetComponent": "python"}
 
 
 def component_meta_attrs(typ: str, dag: dict[str, Any], t: dict[str, Any] | None) -> dict[str, Any]:
@@ -1605,13 +1605,13 @@ def s3_call(t: dict[str, Any], params: dict[str, str], ctx: str | None = None) -
 HINTS: dict[str, dict[str, Any]] = {
     "BashOperator": {"registry": ["shell_command_asset"], "gap": "no retries, pool, multi-part asset key, automation condition or metadata attributes"},
     "_BashDecoratedOperator": {"registry": ["shell_command_asset"], "gap": "same as BashOperator; the command comes from a function"},
-    "S3ListOperator": {"official": "dagster-aws S3Resource", "registry": ["s3_list_keys_asset"], "gap": "s3_list_keys_asset mirrors the operator (bucket, prefix, delimiter as fields); the converter does not route to it yet and lists through the S3 client itself"},
-    "S3CopyObjectOperator": {"official": "dagster-aws S3Resource", "registry": ["s3_copy_object_asset"], "gap": "s3_copy_object_asset has no field for source_version_id, kms_key_id or kms_encryption_type; the converter does not route to it yet"},
-    "S3DeleteObjectsOperator": {"official": "dagster-aws S3Resource", "registry": ["s3_delete_objects_asset", "s3_cleanup_job"], "gap": "s3_delete_objects_asset deletes a list of keys (no prefix, from_datetime or to_datetime selection); the converter does not route to it yet"},
-    "LocalFilesystemToS3Operator": {"official": "dagster-aws S3Resource", "registry": ["s3_upload_file_asset"], "gap": "s3_upload_file_asset has no gzip, encrypt or acl_policy field (extra_args may carry encrypt and acl); the converter does not route to it yet"},
+    "S3ListOperator": {"official": "dagster-aws S3Resource", "registry": ["file_lister"], "gap": "file_lister lists a prefix of any store into a DataFrame (`path: s3://bucket`, `prefix`; `include_folders` is delimiter \"/\"); the converter does not route to it yet and lists through the S3 client itself"},
+    "S3CopyObjectOperator": {"official": "dagster-aws S3Resource", "registry": ["object_store_copy_asset"], "gap": "object_store_copy_asset copies one URL to another (`source_url`, `dest_url`, `dest_write_options` for acl and KMS); it has no field for source_version_id; the converter does not route to it yet"},
+    "S3DeleteObjectsOperator": {"official": "dagster-aws S3Resource", "registry": ["fsspec_delete_asset", "s3_cleanup_job"], "gap": "fsspec_delete_asset deletes keys (`paths`) or a selection (`wildcard`, `recursive`, `modified_after`, `modified_before`); the converter does not route to it yet"},
+    "LocalFilesystemToS3Operator": {"official": "dagster-aws S3Resource", "registry": ["object_store_copy_asset"], "gap": "object_store_copy_asset uploads a local `source_url` (`overwrite`, `compression: gzip`, `dest_write_options` for encryption and acl); the converter does not route to it yet"},
     "CopyFromExternalStageToSnowflakeOperator": {"official": "dagster-snowflake SnowflakeResource", "registry": ["snowflake_copy_into_asset", "snowflake_resource"], "gap": "snowflake_copy_into_asset mirrors the operator (table, stage, files, pattern, file_format, copy_options, validation_mode); the converter does not route to it yet"},
-    "SnowflakeOperator": {"official": "dagster-snowflake SnowflakeResource", "registry": ["snowflake_sql_asset", "snowflake_resource", "snowflake_stored_procedure_call_asset"], "gap": "snowflake_sql_asset mirrors SnowflakeOperator / SQLExecuteQueryOperator (sql, parameters, session warehouse, database, schema and role); the converter does not route to it yet"},
-    "SQLExecuteQueryOperator": {"official": "dagster-snowflake SnowflakeResource (Snowflake connections)", "registry": ["snowflake_sql_asset", "snowflake_resource"], "gap": "snowflake_sql_asset runs the statements as an asset; the converter does not route to it yet"},
+    "SnowflakeOperator": {"official": "dagster-snowflake SnowflakeResource", "registry": ["sql_asset", "snowflake_resource", "snowflake_stored_procedure_call_asset"], "gap": "sql_asset with a snowflake_resource runs the statements (sql, parameters; warehouse, database, schema and role as `USE` statements in `pre_sql`); the converter does not route Snowflake connections to it yet"},
+    "SQLExecuteQueryOperator": {"official": "dagster-snowflake SnowflakeResource (Snowflake connections)", "registry": ["sql_asset", "snowflake_resource"], "gap": "sql_asset with a snowflake_resource runs the statements as an asset; the converter does not route Snowflake connections to it yet"},
     "KubernetesPodOperator": {"official": "dagster-k8s execute_k8s_job (PipesK8sClient needs a container that speaks the Pipes protocol)", "registry": ["k8s_job_asset"],
                               "gap": "k8s_job_asset (checked on 0.10.217) has args, labels, node selector, tolerations, affinity, kubeconfig and use_pipes fields, but the converter does not route to it yet: it calls execute_k8s_job itself"},
     "SimpleHttpOperator": {"registry": ["http_external_asset", "http_webhook_job", "http_resource"], "gap": "no component returns the response body as the asset value; the converter calls requests itself"},
@@ -1622,8 +1622,8 @@ HINTS: dict[str, dict[str, Any]] = {
     "DbtCloudRunJobOperator": {"official": "dagster-dbt DbtCloudClientResource", "registry": ["dbt_cloud_trigger_job"], "gap": "dbt_cloud_trigger_job has an asset form (asset_name, deps, pool, retry policy, dry_run, wait_for_completion), so it can be a step; the converter does not route to it yet"},
     "AirbyteTriggerSyncOperator": {"official": "dagster-airbyte AirbyteResource", "registry": ["airbyte_sync_trigger_job"], "gap": "airbyte_sync_trigger_job is a job, not a step in a DAG"},
     "FivetranOperator": {"official": "dagster-fivetran FivetranResource", "registry": ["fivetran_sync_trigger_job"], "gap": "fivetran_sync_trigger_job is a job, not a step in a DAG, and does not wait"},
-    "DatabricksRunNowOperator": {"official": "dagster-databricks DatabricksClientResource", "registry": ["databricks_jobs_resource"], "gap": "databricks_jobs_resource is run_now plus wait for an existing job (a resource, the call stays plain Python in the step); the converter uses it"},
-    "DatabricksSubmitRunOperator": {"official": "dagster-databricks DatabricksClientResource", "registry": ["databricks_jobs_resource"], "gap": "databricks_jobs_resource has submit_run_and_wait (a one-off run from a JSON body; a resource, the call stays plain Python in the step); the converter uses it"},
+    "DatabricksRunNowOperator": {"official": "dagster-databricks DatabricksClientResource", "registry": ["databricks_resource"], "gap": "databricks_resource is run_now plus wait for an existing job (a resource, the call stays plain Python in the step); the converter uses it"},
+    "DatabricksSubmitRunOperator": {"official": "dagster-databricks DatabricksClientResource", "registry": ["databricks_resource"], "gap": "databricks_resource has submit_run_and_wait (a one-off run from a JSON body; a resource, the call stays plain Python in the step); the converter uses it"},
     "SqlQuery": {"registry": ["sql_asset", "sql_url_resource"],
                  "gap": "the converter runs the statements through sql_url_resource (`<CONN>_URL`) inside the step. sql_asset (0.10.216: `resource_key` or `connection_string_env_var` (renamed from `connection_env_var`, which still works, as does `connection_env`), `sql` / `sql_statements` / `sql_file`, `parameters`, `pre_sql`, "
                         "`commit_per_statement`, retry, pool, `owners`, `asset_tags`) runs them as an asset and can return the last statement's rows (`fetch_last_statement_rows`, `expose_rows_as_output`, capped at 1000 rows); "
@@ -1671,8 +1671,8 @@ OPERATOR_COMPONENTS: dict[str, str] = {
     "SQLColumnCheckOperator": "enhanced_data_quality_checks (null_check, uniqueness_check, range_check as asset checks)",
     "SlackAPIPostOperator": "slack_notification_job",
     "S3CreateObjectOperator": "s3_create_object_asset",
-    "LoopGateOperator": "loop_gate_asset (Airflow 3.4 task-group loops: body callable, until callable, max_iterations)",
-    "S3ListPrefixesOperator": "s3_list_keys_asset (common_prefixes metadata)",
+    "LoopGateOperator": "python_asset (Airflow 3.4 task-group loops: callable_path, loop_until_callable_path, loop_max_iterations)",
+    "S3ListPrefixesOperator": "file_lister (include_folders: subfolders are rows with is_folder true)",
 }
 
 
@@ -2268,7 +2268,7 @@ requires-python = ">=3.10,<3.15"
 version = "0.1.0"
 dependencies = [
     "dagster",
-    "dagster-community-components>=0.10.237",
+    "dagster-community-components>=0.10.328",
 ]
 
 [dependency-groups]
@@ -3083,7 +3083,7 @@ def _component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str, py_
     real = [t for t in tasks.values() if t["type"] not in ELIDED]
     if not real:
         return refuse('no task to convert (every task is elided)')
-    def whole_value_refs_(t_: dict[str, Any]) -> bool:      # a virtualenv task whose XCom arguments are upstream tasks' whole return values: uv_script_asset passes them as inputs
+    def whole_value_refs_(t_: dict[str, Any]) -> bool:      # a virtualenv task whose XCom arguments are upstream tasks' whole return values: pipes_python_asset passes them as inputs
         vals_ = list(t_.get("op_args") or []) + list((t_.get("op_kwargs") or {}).values())
         refs_ = [v_ for v_ in vals_ if isinstance(v_, dict) and "xcom_from" in v_]
         return (t_["type"] in IS.VENV and t_["task_id"] not in force_py and not xcom_refs(t_["template_fields"])
@@ -3155,7 +3155,7 @@ def _component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str, py_
 
     stale_: set[str] = set()                                          # fields 0.10.227's library_snapshot.json does not list (dg's YAML schema check rejects them)
     dop_comp_: list[str] = []                                         # components written with depends_on_past: true
-    uv_scripts_: dict[str, str] = {}                                  # uv_script_asset scripts, by path relative to the package
+    uv_scripts_: dict[str, str] = {}                                  # pipes_python_asset scripts, by path relative to the package
     dop_refused_: set[str] = set()                                    # depends_on_past tasks no component here can carry: Python steps
     tv_allowed = TV.allowed_names(summary.get("schedule"), summary.get("schedule_kind"), dsp is not None and dsp.get("period") != "hour")     # an hourly partition window is the run's whole interval: every date name
     tv_used: dict[str, set[str]] = {}                               # task id -> Airflow names written as template_vars tokens
@@ -3260,12 +3260,10 @@ def _component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str, py_
             attrs.update(command=cmd, env_vars=env or None, cwd=cwd, skip_on_exit_code=99, timeout_seconds=int(t["execution_timeout_s"]) if t.get("execution_timeout_s") else None,
                          **(dsp["attrs"] if dsp is not None and "{partition_key}" not in cmd else {}))       # in a ds-partitioned DAG a plain command shares the partitions (one partition per run)
             doc("ShellCommandAssetComponent", attrs, t)
-        elif ty in IS.VENV:                                     # 0.10.232 uv_script_asset: the function in its own uv environment, through Pipes
+        elif ty in IS.VENV:                                     # 0.10.232 pipes_python_asset: the function in its own uv environment, through Pipes
             st_ = _try_standalone(t)
             if st_ is None or st_[2] or not IS.uv_candidate(t):
-                return refuse(f"{tid}: a virtualenv task whose function " + (st_[2] if st_ and st_[2] else "cannot run as a standalone script with uv") + " (uv_script_asset needs one that can)", {tid})
-            if t["retries"] or t.get("execution_timeout_s"):
-                return refuse(f"{tid}: retries or execution_timeout (uv_script_asset has neither)", {tid})
+                return refuse(f"{tid}: a virtualenv task whose function " + (st_[2] if st_ and st_[2] else "cannot run as a standalone script with uv") + " (pipes_python_asset needs one that can)", {tid})
             spec_: dict[str, Any] = {"args": [], "kwargs": {}}
             ins_: list[str] = []
 
@@ -3285,17 +3283,16 @@ def _component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str, py_
             pl_ = IS.plan(t, tid, dag_id, st_[0], st_[1], _STANDALONE_META.get(tid, {}), uv=True)
             script_rel_ = f"uv_scripts/{name}__{safe(tid)}.py"
             uv_scripts_[script_rel_] = IS.component_script(t, tid, dag_id, st_[0], st_[1])
-            attrs.update(script_path=f"../../../{script_rel_}", requirements=pl_["spec"]["requirements"] or None, python_version=pl_["spec"]["python"],
+            attrs.update(script_path=f"../../../{script_rel_}", mode="uv", value_from_custom_message=True, timeout_seconds=int(t["execution_timeout_s"]) if t.get("execution_timeout_s") else None, requirements=pl_["spec"]["requirements"] or None, python_version=pl_["spec"]["python"],
                          index_urls=pl_["spec"]["index_urls"] or None, upstream_asset_keys=ins_ or None, extras={"af_args": spec_},
                          env_vars=pl_["spec"]["env"] or None)
             if attrs.get("deps"):
                 attrs["deps"] = [d_ for d_ in attrs["deps"] if d_ not in ins_] or None
-            for k_ in [k_ for k_ in attrs if k_.startswith("retry_policy")]:
-                attrs.pop(k_)
-            doc("UvScriptAssetComponent", attrs, t)
-            step_caveats += [{"task": tid, "kind": "degraded", "reason": f"registry component uv_script_asset: {c}"} for c in pl_["caveats"]]
-            step_caveats.append({"task": tid, "kind": "degraded", "reason": f"registry component uv_script_asset: `uv run --isolated --with <requirements>` builds the environment when the step runs (`uv` must be on PATH in "
-                                 f"the code location); the function is copied to {script_rel_}; upstream values and the return value travel as JSON (Airflow pickled them)"})
+            doc("PipesPythonAssetComponent", attrs, t)
+            step_caveats += [{"task": tid, "kind": "degraded", "reason": f"registry component pipes_python_asset: {c}"} for c in pl_["caveats"]]
+            step_caveats.append({"task": tid, "kind": "degraded", "reason": f"registry component pipes_python_asset: `uv run --isolated --with <requirements>` builds the environment when the step runs (`uv` must be on PATH in "
+                                 f"the code location); the function is copied to {script_rel_}; upstream values and the return value travel as JSON (Airflow pickled them)"
+                                 + ("; at execution_timeout the step fails, but the script's process is not stopped" if t.get("execution_timeout_s") else "")})
         elif ty in PY_TASKS:
             meta: dict[str, Any] = {}
             try:
@@ -9240,7 +9237,7 @@ def main(argv: list[str] | None = None) -> int:
                          "and <dag>_steps.py for the tasks that do not (a DAG with no component form at all is defs/<dag>/<dag>.py); the report says per task which it is and why. "
                          "python: generated Python only, one defs/<dag>.py per DAG (also AIRFLOW_MIGRATION_OUTPUT=python)")
     ap.add_argument("--scaffold", action="store_true",
-                    help="make the output folder's parent a Dagster project if it is not one yet: pyproject.toml ([tool.dg] project, dagster-community-components>=0.10.235, dagster-dg-cli), "
+                    help="make the output folder's parent a Dagster project if it is not one yet: pyproject.toml ([tool.dg] project, dagster-community-components>=0.10.328, dagster-dg-cli), "
                          "<package>/__init__.py, <package>/definitions.py (load_from_defs_folder) and tests/__init__.py, in the shape `create-dagster project` writes; existing files are never overwritten. "
                          "Use with --out-dir <project>/src/<package>/defs")
     ap.add_argument("--dbt-dir", default="dbt", help="where the dbt projects of converted Cosmos DAGs are expected, relative to the package (default dbt): the converter "

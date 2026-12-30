@@ -498,7 +498,7 @@ def _dbx_check(t: dict[str, Any]) -> tuple[list[str], list[str]]:
     ty = t["type"]
     if ty == "DatabricksRunNowOperator":
         if body.get("job_name") and not body.get("job_id"):
-            stubs.append("job_name needs a lookup of the job id, which the Python output does not do (use job_id, or --output components: databricks_jobs_resource looks the name up)")
+            stubs.append("job_name needs a lookup of the job id, which the Python output does not do (use job_id, or --output components: databricks_resource looks the name up)")
         elif not body.get("job_id"):
             stubs.append("no job_id")
     elif ty == "DatabricksSubmitRunOperator":

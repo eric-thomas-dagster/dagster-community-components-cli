@@ -97,7 +97,7 @@ def test_sql_operator_refuses_file_output():
 def test_registry_plans_for_notebook_and_sql(sample_ir):
     ex = repr
     plan, why = RM.plan_or_reason(_task(sample_ir, "databricks_lakehouse", "publish_gold"), ex)
-    assert why is None and plan.resource_type == "DatabricksJobsResourceComponent" and "submit_run_and_wait" in plan.body
+    assert why is None and plan.resource_type == "DatabricksResourceComponent" and "submit_run_and_wait" in plan.body
     plan, why = RM.plan_or_reason(_task(sample_ir, "databricks_lakehouse", "check_gold_rowcount"), ex)
     assert why is None and plan.resource_type == "DatabricksSqlResourceComponent"
     assert plan.attrs["http_path"] == "{{ env.DATABRICKS_DEV_HTTP_PATH }}" and plan.attrs["access_token_env_var"] == "DATABRICKS_DEV_TOKEN"
@@ -117,7 +117,7 @@ def test_service_calls_registry_uses_registry_resources(sample_ir, tmp_path):
     report = _convert(ir, tmp_path / "reg", "registry")
     assert report["dags"]["databricks_lakehouse"]["status"] == "converted"
     yaml = (tmp_path / "reg" / "pkg" / "defs" / "registry_resources" / "defs.yaml").read_text(encoding="utf-8")
-    assert "DatabricksJobsResourceComponent" in yaml and "DatabricksSqlResourceComponent" in yaml and "SQLUrlResourceComponent" in yaml
+    assert "DatabricksResourceComponent" in yaml and "DatabricksSqlResourceComponent" in yaml and "SQLUrlResourceComponent" in yaml
     mod = (tmp_path / "reg" / "pkg" / "defs" / "databricks_lakehouse.py").read_text(encoding="utf-8")
     assert "'databricks_dev__jobs'" in mod and "'databricks_dev__sql'" in mod and "databricks_run(" not in mod
     assert report["connections"]["databricks_dev__jobs"]["environment"] == ["DATABRICKS_DEV_HOST", "DATABRICKS_DEV_TOKEN"]

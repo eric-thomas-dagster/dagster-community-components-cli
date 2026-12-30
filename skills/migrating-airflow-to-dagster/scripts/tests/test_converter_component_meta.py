@@ -20,7 +20,7 @@ from test_converter_pass9 import _docs, _reg_env  # noqa: E402
 COMPONENT_DIRS = {"ShellCommandAssetComponent": "shell_command_asset", "PythonCallableAssetComponent": "python_callable_asset", "WaitUntilAssetComponent": "wait_until_asset",
                   "K8sJobAssetComponent": "k8s_job_asset", "DockerContainerAssetComponent": "docker_container_asset", "SodaCheckComponent": "soda_check", "CronScheduleComponent": "cron_schedule",
                   "TriggerJobAssetComponent": "trigger_job_asset", "SqlAssetComponent": "sql_asset", "EmailSendAssetComponent": "email_send_asset",
-                  "DbtCommandAssetComponent": "dbt_command_asset", "SparkSubmitAssetComponent": "spark_submit_asset", "HiveQueryAssetComponent": "hive_query_asset", "UvScriptAssetComponent": "uv_script_asset"}
+                  "DbtCommandAssetComponent": "dbt_command_asset", "SparkSubmitAssetComponent": "spark_submit_asset", "HiveQueryAssetComponent": "hive_query_asset", "PipesPythonAssetComponent": "pipes_python_asset"}
 
 
 def _schema_attrs(comp):

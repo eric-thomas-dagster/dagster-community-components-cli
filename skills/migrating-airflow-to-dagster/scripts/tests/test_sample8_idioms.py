@@ -133,15 +133,24 @@ uv_dag()
 '''
 
 
-def test_virtualenv_tasks_are_uv_script_asset_components_passing_whole_values(tmp_path):
+def test_virtualenv_tasks_are_pipes_python_asset_components_passing_whole_values(tmp_path):
     rep, out = convert(tmp_path, {"u.py": UV_COMP})
     d = rep["dags"]["uv_dag"]
     assert set(d["component_tasks"]) == {"make", "size"}, d.get("output_reason")
     y = (out / "uv_dag" / "components" / "defs.yaml").read_text(encoding="utf-8")
-    assert "UvScriptAssetComponent" in y and 'upstream_asset_keys: ["uv_dag__make"]' in y and '{"input": "uv_dag__make"}' in y and '"scale": {"literal": 2}' in y
+    assert "PipesPythonAssetComponent" in y and 'upstream_asset_keys: ["uv_dag__make"]' in y and '{"input": "uv_dag__make"}' in y and '"scale": {"literal": 2}' in y
     script = (out.parent / "uv_scripts" / "uv_dag__size.py").read_text(encoding="utf-8")
     assert "pipes.report_custom_message(result)" in script and "def size(" in script
     compile(script, "s.py", "exec")
+    assert "mode: \"uv\"" in y and "value_from_custom_message: true" in y
+
+
+def test_a_virtualenv_task_keeps_its_retries_and_timeout(tmp_path):
+    src = UV_COMP.replace('@task.virtualenv(', '@task.virtualenv(retries=2, execution_timeout=timedelta(minutes=5), ').replace("from datetime import datetime", "from datetime import datetime, timedelta")
+    rep, out = convert(tmp_path, {"u.py": src})
+    assert set(rep["dags"]["uv_dag"]["component_tasks"]) == {"make", "size"}, rep["dags"]["uv_dag"].get("output_reason")
+    y = (out / "uv_dag" / "components" / "defs.yaml").read_text(encoding="utf-8")
+    assert "timeout_seconds: 300" in y and "retry_policy_max_retries: 2" in y
 
 
 TRIGGER = {

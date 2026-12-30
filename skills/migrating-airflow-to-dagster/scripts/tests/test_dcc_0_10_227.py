@@ -55,8 +55,8 @@ def _comp(mod_path):
 
 
 def test_the_pin_and_the_verified_release_are_0_10_229():
-    assert RM.VERIFIED_IN == "0.10.232"
-    assert '"dagster-community-components>=0.10.237"' in Path(C.__file__).read_text(encoding="utf-8")
+    assert RM.VERIFIED_IN == "0.10.328"
+    assert '"dagster-community-components>=0.10.328"' in Path(C.__file__).read_text(encoding="utf-8")
 
 
 # ---- row 4: template_vars ---------------------------------------------------------------------------------------------------------------------------------------
@@ -162,7 +162,7 @@ def test_dbt_shell_commands_are_dbt_command_assets_and_a_templated_one_too(tmp_p
     assert "DbtCommandAssetComponent" in y and 'command: "run"' in y and 'select: "tag:x"' in y and 'target: "prod"' in y
     mod = _comp("infrastructure.dbt_command_asset")
     seen = []
-    monkeypatch.setattr(mod, "_run_subprocess", lambda cmd, cwd, env, timeout, log: seen.append(cmd) or {"exit_code": 0, "lines": [], "timed_out": False})
+    monkeypatch.setattr(mod, "run_dbt_process", lambda cmd, **kw: seen.append(cmd) or {"exit_code": 0, "stdout": "", "lines": [], "stderr": "", "timed_out": False})
     defs = _load(tmp_path, "pkgdbt")
     a = [x for x in defs.assets if hasattr(x, "keys") and dg.AssetKey("d1__dbt_run") in x.keys]
     assert dg.materialize(a, resources=defs.resources).success

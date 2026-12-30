@@ -461,7 +461,7 @@ def test_databricks_shim_posts_and_waits_through_the_real_dagster_databricks_cli
     res = dg.materialize([mod.t_now, mod.t_sub], resources=_generated_resources("p9_dbx").resources, tags={"airflow/logical_date": "2026-07-02T05:00:00+00:00"}, raise_on_error=False)
     assert res.success, [str(e.event_specific_data.error)[:500] for e in res.get_step_failure_events()]
     posts = [(s["path"], s["body"]) for s in dbx_api.seen if s["method"] == "POST"]
-    assert posts == [("/api/2.1/jobs/run-now", {"job_id": 77, "notebook_params": {"day": "2026-07-02"}}), ("/api/2.1/jobs/runs/submit", {"run_name": "adhoc", "notebook_task": {"notebook_path": "/Shared/x"}})]
+    assert posts == [("/api/2.1/jobs/run-now", {"job_id": 77, "notebook_params": {"day": "2026-07-02"}}), ("/api/2.1/jobs/runs/submit", {"run_name": "adhoc", "tasks": [{"task_key": "adhoc", "notebook_task": {"notebook_path": "/Shared/x"}}]})]
     assert any(s["path"].endswith("/jobs/runs/get") and "run_id=7" in s["query"] for s in dbx_api.seen)           # it waited for the run-now run
     assert not any("run_id=8" in s["query"] for s in dbx_api.seen)                                                   # and not for the submit run
     assert all(s["auth"] == "Bearer tok" for s in dbx_api.seen if "well-known" not in s["path"])

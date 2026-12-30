@@ -127,7 +127,7 @@ def test_a_dbt_command_with_templated_vars_is_a_dbt_command_asset(tmp_path, monk
     assert "DbtCommandAssetComponent" in y and "template_vars: true" in y and "{ds}" in y
     mod = _comp("infrastructure.dbt_command_asset")
     seen = []
-    monkeypatch.setattr(mod, "_run_subprocess", lambda cmd, cwd, env, timeout, log: seen.append(cmd) or {"exit_code": 0, "lines": [], "timed_out": False})
+    monkeypatch.setattr(mod, "run_dbt_process", lambda cmd, **kw: seen.append(cmd) or {"exit_code": 0, "stdout": "", "lines": [], "stderr": "", "timed_out": False})
     defs = _load(tmp_path, "pkgdbt8")
     assert dg.materialize(_assets(defs), resources=defs.resources, tags={"dagster/scheduled_execution_time": "2024-03-02T06:00:00+00:00"}).success
     cmd = seen[0]

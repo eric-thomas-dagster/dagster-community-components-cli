@@ -36,7 +36,7 @@ def test_the_resource_table_names_only_the_families_the_dag_uses():
     assert set(RR.families(SERVICE)) == {"http", "smtp", "dbt_cloud", "fivetran"}
     p = prompt(SERVICE)
     assert TABLE_HEAD in p and "`http_resource`" in p and "`smtp_resource`" in p and "`dbt_cloud_resource`" in p
-    for absent in ("slack_resource", "ssh_resource", "lambda_resource", "databricks_jobs_resource", "athena_resource", "s3_bucket_resource", "dbt_command_resource"):
+    for absent in ("slack_resource", "ssh_resource", "lambda_resource", "databricks_resource", "athena_resource", "aws_s3_resource", "dbt_command_resource"):
         assert absent not in p, absent
     # the document's warnings are carried
     assert "do not map yet" in p and "endpoint mismatch" in p                                   # Fivetran

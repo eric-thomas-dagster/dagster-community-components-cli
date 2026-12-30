@@ -9,6 +9,8 @@ Four realistic Airflow files (six DAGs, 20 tasks) run through the default pipeli
 | `dynamic_mapping_datasets.py` | `fetch.expand(region=REGIONS)` passed straight into another task, a pool, a Dataset outlet, a consumer DAG scheduled on that Dataset | both DAGs converted (the producer used to fall back to execution); the consumer runs on `AutomationCondition.eager()` |
 | `sensors_and_legacy.py` | `S3KeySensor`, `ExternalTaskSensor`, `CronTriggerTimetable`, a `SubDagOperator` built by a factory | **deferred, loudly**: the SubDAG factory needs the opt-in guarded execution path (`airflow_ir.py --execute` in a sandbox, merged with `static_ir.py --merge-runtime`); the report names the line and the reason |
 
+The files in `converted/` are a recorded run of an earlier converter version. Today the converter writes `databricks_resource` where they use the deprecated `databricks_jobs_resource`.
+
 ## Commands
 
 ```
