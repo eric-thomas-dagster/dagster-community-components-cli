@@ -92,11 +92,11 @@ Rules that hold for all of them:
 
 ## Hooks used inside `@task` code
 
-A `@task` that builds a hook (`SnowflakeHook(conn_id).get_conn()`, `S3Hook().load_file(...)`) keeps its body, with the hook replaced by the matching resource: `snowflake_resource`, `postgres_resource`, `mysql_resource`, `gcs_resource`, `bigquery_resource`, `databricks_resource`, `sftp_resource`, `duckdb_resource`, `slack_resource`, `dbt_cloud_resource` (keep `disable_schedule_on_trigger: false`), `openai_resource`, `kafka_resource`, `aws_s3_resource` (`S3Hook`), `gcs_object_resource` (`GCSHook` object calls), `http_resource` (`HttpHook`), `ssh_resource` (`SSHHook`). These give the client; the method calls stay in your code. What `context.resources` hands you can be the derived client, not the resource object (for example a live connection): test with a fake that returns the same kind of object.
+A `@task` that builds a hook (`SnowflakeHook(conn_id).get_conn()`, `S3Hook().load_file(...)`) keeps its body, with the hook replaced by the matching resource: `snowflake_resource`, `postgres_resource`, `mysql_resource`, `gcs_resource`, `bigquery_resource`, `databricks_resource`, `sftp_resource`, `duckdb_resource`, `slack_resource`, `dbt_cloud_resource` (keep `disable_schedule_on_trigger: false`), `openai_resource`, `kafka_resource`, `aws_s3_resource` (`S3Hook`), `gcs_object_resource` (`GCSHook` object calls), `http_resource` (`HttpHook`), `ssh_resource` (`SSHHook`). These give the client; the method calls stay in your code. What `context.resources` hands you can be the derived client, not the resource object (for example a live connection): test with a fake that returns the same kind of object. For `databricks_resource` and `aws_s3_resource` it is always the client, which lacks the resource's own methods (`run_now_and_wait`, `submit_run_and_wait`, `ensure_bucket`, ...). To call those, take the resource as a function parameter named after its `resource_key`: `def nightly(databricks_resource: dg.ResourceParam[object])`.
 
 ## Databricks
 
-All on `databricks_resource` (`databricks_sql_resource` for SQL). The job keeps running in Databricks; only the orchestration moves.
+All on `databricks_resource` (`databricks_sql_resource` for SQL). The job keeps running in Databricks; only the orchestration moves. Take the resource as a function parameter: `context.resources.databricks_resource` is the plain client and has none of these calls.
 
 | Airflow | Call | Notes |
 |---|---|---|
