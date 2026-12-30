@@ -64,6 +64,13 @@ def parse_step(raw: str) -> Step:
     if not tokens:
         st.error = "empty command"
         return st
+    lead = 0
+    while lead < len(tokens) and tokens[lead].startswith("-"):          # global flags may come before the command
+        lead += 2 if tokens[lead] in CARRIED_VALUE_FLAGS | STATE_FLAGS_VALUE else 1
+    if lead >= len(tokens):
+        st.error = "no dbt command"
+        return st
+    tokens = tokens[lead:] + tokens[:lead]
     cmd = tokens[0]
     i = 1
     if cmd in ("source", "docs") and len(tokens) > 1 and not tokens[1].startswith("-"):

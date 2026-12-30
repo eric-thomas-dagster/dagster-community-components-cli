@@ -15,12 +15,14 @@ dependencies = [
     "PyYAML>=6.0",
     "dagster>=1.11",
     "dagster-dbt>=0.27",
-    "dbt-core>=1.10",
+    "dbt-core>=1.10,<2",
 ]
 
 [project.optional-dependencies]
+# dbt projects that refer to each other's models (dbt Mesh)
+mesh = ["dbt-loom>=0.9,<1"]
 # grpcio-health-checking<1.76: with protobuf 6.x, 1.76+ ships gencode that fails at import (seen with dbt-core 1.12 + dagster 1.13).
-dev = ["pytest>=8", "dagster-dg-cli", "dagster-webserver", "dagster-community-components>=0.10.237", "dbt-duckdb>=1.10", "duckdb-engine",
+dev = ["pytest>=8", "dagster-dg-cli", "dagster-webserver", "dagster-community-components>=0.10.328", "dbt-loom>=0.9,<1", "dbt-duckdb>=1.10", "duckdb-engine",
        "sqlalchemy>=2", "croniter", "grpcio-health-checking<1.76"]
 
 [project.scripts]

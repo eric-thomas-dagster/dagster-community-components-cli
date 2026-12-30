@@ -149,7 +149,7 @@ def build_output(env: dict[str, Any], names: dict[str, str], notes: list[str]) -
 
 
 def build_profiles(project: dict[str, Any], envs: list[dict[str, Any]], extra_targets: dict[int, set[str]], primary_env_id: int | None,
-                   profile_name: str, local_duckdb: bool) -> dict[str, Any]:
+                   profile_name: str, local_duckdb: bool, local_schema: str = "main") -> dict[str, Any]:
     """{"yaml": text, "outputs": {target: env_id}, "env_names": {...}, "notes": [...], "default_target": str, "packages": [...]}"""
     names: dict[str, str] = {}
     notes: list[str] = []
@@ -173,7 +173,7 @@ def build_profiles(project: dict[str, Any], envs: list[dict[str, Any]], extra_ta
                 outputs[extra], owner[extra] = dict(base), env["id"]
     default = target_of.get(primary_env_id) or next(iter(outputs), LOCAL_TARGET)
     if local_duckdb:
-        outputs[LOCAL_TARGET] = {"type": "duckdb", "path": "{{ env_var('DBT_DUCKDB_PATH', 'local_dev.duckdb') }}", "schema": "main", "threads": 4}
+        outputs[LOCAL_TARGET] = {"type": "duckdb", "path": "{{ env_var('DBT_DUCKDB_PATH', 'local_dev.duckdb') }}", "schema": local_schema, "threads": 4}
         packages.add("dbt-duckdb")
     prof = {profile_name: {"target": "{{ env_var('DBT_TARGET', '" + default + "') }}", "outputs": outputs}}
     header = ("# dbt Core profiles generated from dbt Cloud environments by dbt-cloud-to-dagster.\n"
@@ -185,13 +185,28 @@ def build_profiles(project: dict[str, Any], envs: list[dict[str, Any]], extra_ta
             "packages": sorted(packages)}
 
 
-def dbt_pins(dbt_version: str | None, packages: list[str]) -> tuple[list[str], str]:
-    """pip requirements for dbt Core matching the dbt Cloud environment's version, and a note."""
+def is_fusion(dbt_version: str | None) -> bool:
     v = (dbt_version or "").lower()
-    m = re.match(r"^(\d+)\.(\d+)", v)
-    if m:
+    m = re.match(r"^(\d+)\.", v)
+    return "fusion" in v or bool(m and int(m.group(1)) >= 2)
+
+
+def installed_dbt() -> str | None:
+    """The dbt Core minor installed here: the one that parsed the projects."""
+    from importlib import metadata
+    try:
+        return ".".join(metadata.version("dbt-core").split(".")[:2])
+    except metadata.PackageNotFoundError:
+        return None
+
+
+def dbt_pins(dbt_version: str | None, packages: list[str]) -> tuple[list[str], str]:
+    """pip requirements for one dbt Core minor, and a note. A release track or Fusion names no dbt Core version: the pin is then
+    the minor installed here, which is the one the project was parsed with. Never an open range."""
+    m = re.match(r"^(\d+)\.(\d+)", (dbt_version or "").lower())
+    if m and not is_fusion(dbt_version):
         mm = f"{m.group(1)}.{m.group(2)}"
         return [f"dbt-core~={mm}.0"] + [f"{p}~={mm}.0" if p != "dbt-athena-community" else p for p in packages], f"dbt Cloud ran dbt {dbt_version}; pinned to the same minor version"
-    return (["dbt-core>=1.10"] + packages,
-            f"dbt Cloud ran the {dbt_version or 'unknown'!r} release track (versionless: dbt Labs upgrades it continuously, and it can run "
-            "features not yet in a dbt Core release). Pin the dbt Core version you test with")
+    mm = installed_dbt() or "1.10"
+    return ([f"dbt-core~={mm}.0"] + [f"{p}>=1.8,<2" if p != "dbt-athena-community" else p for p in packages],
+            f"dbt Cloud ran {dbt_version or 'a version the files do not name'}; pinned to dbt Core {mm}, the version these projects were parsed with")

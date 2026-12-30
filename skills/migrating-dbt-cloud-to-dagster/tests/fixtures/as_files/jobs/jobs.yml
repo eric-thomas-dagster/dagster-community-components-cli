@@ -1,0 +1,21 @@
+jobs:
+  nightly:
+    account_id: 1
+    project_id: 101
+    environment_id: 1001
+    name: "Nightly build"
+    settings: {threads: 4, target_name: prod}
+    execution: {timeout_seconds: 0}
+    run_generate_sources: false
+    execute_steps:
+      - dbt build --exclude tag:weekly
+    generate_docs: false
+    schedule: {cron: "{{ nightly_cron }}"}
+    triggers: {github_webhook: false, git_provider_webhook: false, schedule: true}
+  orphan:
+    account_id: 1
+    environment_id: 1001
+    name: "No project"
+    execute_steps: ["dbt run"]
+    schedule: {cron: "0 1 * * *"}
+    triggers: {schedule: false}

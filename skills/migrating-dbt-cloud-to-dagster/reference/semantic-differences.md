@@ -19,7 +19,11 @@ dbt Core runs the same project in every case. These differences are about what d
 | `MERGE_JOB` | changed | The job ran when a PR merged. In Dagster the merge deploys the new code. To rebuild the models whose SQL changed, add an `automation_condition_applicator` rule with `preset: on_deploy_if_code_changed` (dagster-dbt sets each model's `code_version` from its SQL). This rebuilds the changed models only, not their children. The job is deferred. |
 | `STATE_SELECTION` | lost | `state:`, `result:`, `source_status:`, `--defer`, `--state`. dbt Core needs the comparison manifest on disk, and Dagster keeps no dbt artifacts between runs (Serverless runs are ephemeral). dbt Core and dagster-dbt both support state once the manifest is there (`DbtProject(state_path=...)`; the enriched component's `defer_config: {state_path, defer, favor_state}` adds `--state` / `--defer` / `--favor-state`). So publish the production `manifest.json` from the production job and download it before this job, or select statically. The job is deferred. |
 | `DEFERRAL` | changed | The job deferred to another environment, so unselected parents resolved to that environment's relations. The converted job builds against its own target only. To defer again, publish the deferred-to environment's `manifest.json` and set `defer_config: {state_path: ...}` on the project's component (switch it to `DbtCloudEnrichedProjectComponent`); it applies to every job of that component. |
-| `STATE_AWARE` | lost | State-aware orchestration (dbt Fusion reusing unchanged models). The nearest equivalent is Dagster declarative automation. |
+| `STATE_AWARE` | changed | The job skipped models whose code and data had not changed. The converted job builds every selected model each time: same result, more warehouse cost and time. To keep it: dbt State with dbt v2 (a separate dbt product) plus the registry's `dbt_state_reuse_patch`, or Dagster declarative automation. "If the environment has it on" means the job follows an environment setting that the export does not show: ask. |
+| `NOT_IN_FILES` | lost | Input from Terraform or YAML: a value the job needs is not in the files (a variable with no value, for example). Ask for it, or use an Admin API export. |
+| `DOUBLE_TRIGGER` | same | The job has a schedule and a completion trigger, and the Dagster job has both. Often left over: ask whether both are wanted. |
+| `SCHEDULE_OFF` | same | The job has a cron but its schedule is off, so no schedule is created. |
+| `SCHEDULE_MINUTE` | changed | Terraform gives the hours but no minute (dbt Cloud picks one). The cron uses minute 0: ask for the exact time. |
 | `UPSTREAM_NOT_CONVERTED` | lost | The job that triggered this one is not converted (deferred, or in another project), so nothing triggers it. |
 
 ## Selection and steps
@@ -32,7 +36,7 @@ dbt Core runs the same project in every case. These differences are about what d
 | `STEPS_MERGED` | changed | Several node steps run as one `dbt build` over the union of their selections, in dependency order. In dbt Cloud they ran step by step: all seeds, then all models, then all tests. |
 | `TEST_ONLY` | same | A test-only job runs the selected asset checks without materializing their models. |
 | `CHECKS_ADDED` | same | A test dbt Cloud left out of a job (typically because another parent was excluded) would run in Dagster, since a job that selects an asset runs all of its checks. A job with `dbt_selection` leaves it out because the registry applies dbt's indirect exclusion (0.10.234). A job that lists keys (`SELECTION_RESOLVED`) is written with `asset_checks: listed` (registry 0.10.233): the assets run without their own checks, plus exactly the tests dbt selected. The report names the tests left out. |
-| `TESTS_NOT_CHECKS` | changed | Source tests, and singular tests on several models, have no single asset. dbt runs them inside the build, and Dagster records them as observations, not checks. |
+| `TESTS_NOT_CHECKS` | changed | Source tests, unit tests, and singular tests on several models, have no asset check. dbt runs them inside the build, and Dagster records them as observations, not checks. |
 | `EMPTY_SELECTION` | changed | A step selects nothing in the project as it is now. |
 | `SELECTION_ERROR` | lost | dbt could not evaluate a step's selection. That step is not converted. |
 | `STEP_FLAGS_DROPPED` | lost | A flag that only some steps used would apply to the whole merged build, so it is dropped. |
@@ -43,7 +47,20 @@ dbt Core runs the same project in every case. These differences are about what d
 | `RUN_OPERATION` | same / changed | `run-operation` becomes a `dbt_command_asset` in the same job. If the step came after node steps, the asset depends on those nodes. If it came before them, there is no ordering in Dagster: add `deps` on the macro asset if the models need it first. |
 | `DOCS` | lost | "Generate docs" fed dbt Explorer and the hosted docs site. Dagster's catalog shows descriptions, columns, SQL, lineage and test results. For the dbt docs site, run `dbt docs generate` in CI and host `target/` yourself, then set `dbt_docs_url` on the enriched component so each asset links to its docs page. |
 | `SOURCE_FRESHNESS` | same / changed | Each source with a freshness rule becomes one `freshness_check` asset check with `evaluation: dbt` (registry 0.10.234): it runs `dbt source freshness --select source:<source>` with the project's own profiles.yml, so dbt applies `loaded_at_field` or `loaded_at_query`, the filter, and `warn_after` (WARN) / `error_after` (ERROR) exactly as in dbt Cloud, through the project's adapter (no second warehouse credential). The check runs with the job and does not block. The checkbox did not stop dbt Cloud jobs either (same). An explicit `dbt source freshness` step did stop them on an error (changed). |
+| `FRESHNESS_NONE` | same | Source freshness was on, but no selected source has a freshness rule, so dbt checked nothing. No check is written. |
 | `FRESHNESS_METADATA` | same | A source with a freshness rule but no `loaded_at_field` / `loaded_at_query` uses dbt's warehouse-metadata freshness, as in dbt Cloud. On an adapter without it, dbt gives no result and the check fails. |
+
+## Projects
+
+| Code | Kind | What happens |
+|---|---|---|
+| `MESH` | changed | The project refers to models of another dbt project (`ref('other', 'model')`). dbt Cloud resolved them from the other project's last production run. Here the enriched component's `upstream_projects` resolves them with dbt-loom from that project's files, as of the deploy, and the models depend on the other project's assets. |
+| `MESH_UNRESOLVED` | lost | The other project is not available, so dbt Core cannot read this one, and its jobs are deferred. Pass the other project's `--dbt-project`, or its manifest with `--upstream-manifest NAME=PATH`. |
+| `FUSION_ENGINE` | changed | Jobs ran on the Fusion engine; dbt Core runs them now. dagster-dbt can run the Fusion executable (`dbtf` on PATH) instead, but not for a project that refers to other dbt projects. |
+| `DBT_VERSION` | changed | The environment names a release track or no version. dbt Core is pinned to the minor that parsed the project here. Ask which version a recent run used, and pin that one. |
+| `CI_WRITES_PRODUCTION` | changed | The project's `generate_schema_name` gives some models a schema without the target's schema in it. If CI uses the production database, a pull request run writes to production tables. Check it before the first CI run. |
+
+When two projects have a model of the same name, or one reads another's models, **every** project gets the same key rule (`translation.key`): `<dbt project>/<model>`. Sources keep `<source>/<table>`.
 
 ## Job settings
 

@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from .convert import ref
+
 SEV = {"same": "equivalent", "changed": "behaves differently", "lost": "no Dagster equivalent"}
 
 
@@ -35,7 +37,7 @@ def units(pl: dict[str, Any]) -> list[dict[str, Any]]:
 def env_example(pl: dict[str, Any]) -> str:
     lines = ["# Environment for the migrated project. NAMES only for secrets: set values in your deployment's secret store, never in git.",
              "# Non-secret dbt Cloud environment variables carry their value in the primary environment.", "",
-             "# Which profiles.yml output dbt uses (one per dbt Cloud deployment environment)", "DBT_TARGET=", ""]
+             "# Which profiles.yml output dbt uses (one per dbt Cloud deployment environment)", "# DBT_TARGET=", ""]
     lines.append("# dbt connection credentials (read by profiles.yml)")
     for n, desc in sorted(pl["credentials"].items()):
         lines.append(f"# {desc}\n{n}=")
@@ -56,9 +58,12 @@ def ci_template(pl: dict[str, Any], pkg: str) -> str | None:
     if not ci:
         return None
     steps = sorted({s for j in ci for s in j["steps"]})
-    return f"""# Replacement for dbt Cloud CI jobs ({', '.join(str(j['id']) + ' ' + j['name'] for j in ci)}). UNVERIFIED template: adapt and test it.
+    warn = ("# CHECK FIRST: this project's generate_schema_name gives some models a schema without the target's schema in it. In the production\n"
+            "# database, a pull request run would write to production tables.\n"
+            if any(d["code"] == "CI_WRITES_PRODUCTION" for p in pl["projects"] for d in p["differences"]) else "")
+    return f"""# Replacement for dbt Cloud CI jobs ({', '.join(ref(j) + ' ' + j['name'] for j in ci)}). UNVERIFIED template: adapt and test it.
 # dbt Cloud ran: {steps}
-# This runs dbt Core on each pull request into its own schema, deferring unselected parents to production. It needs the production
+{warn}# This runs dbt Core on each pull request into its own schema, deferring unselected parents to production. It needs the production
 # manifest.json: publish it from the production run (for example upload src/{pkg}/dbt_projects/<project>/target/manifest.json to object storage
 # after each successful production job) and download it here. Secrets come from the CI secret store, by the names in .env.example.
 name: dbt slim CI
@@ -85,7 +90,7 @@ def migration_md(pl: dict[str, Any], pkg: str) -> str:
     L: list[str] = []
     a = pl["account"]
     conv = [j for j in pl["jobs"] if j["status"] == "convert"]
-    L += [f"# dbt Cloud to Dagster migration: {a.get('name') or 'account'} ({a.get('id')})", "",
+    L += [f"# dbt Cloud to Dagster migration: {a.get('name') or 'account'}" + (f" ({a['id']})" if a.get("id") else ""), "",
           "**dbt Core does the work; Dagster orchestrates it.** Each dbt Cloud project runs as dbt Core through `dagster_dbt.DbtProjectComponent` "
           "(here the `DbtCloudProjectComponent` subclass): models, seeds and snapshots are assets, tests are asset checks. Each dbt Cloud job is a "
           "Dagster job over the nodes it selected; schedules, job-completion triggers and source freshness are Dagster schedules, sensors and checks. "
@@ -96,12 +101,19 @@ def migration_md(pl: dict[str, Any], pkg: str) -> str:
     L += ["## How to run", "", "```", "uv sync", "cp .env.example .env    # then fill the values (secrets from your secret store)",
           "dg check defs", "dg dev                  # UI at http://localhost:3000", "```", "",
           "In CI and before deploying, `dg utils refresh-defs-state` compiles each dbt project's manifest (it runs `dbt parse`).", ""]
+    risky = [p["name"] for p in pl["projects"] if any(d["code"] == "CI_WRITES_PRODUCTION" for d in p["differences"])]
+    if risky:
+        L += [f"> **Check before the first CI run:** in {', '.join(risky)}, a pull request run may write to production tables (CI_WRITES_PRODUCTION below).", ""]
+    if pl.get("questions"):
+        L += ["## Questions", "", "The files do not answer these. Ask, then convert again or edit the generated YAML.", ""] + [f"- {q}" for q in pl["questions"]] + [""]
     L += ["## Projects", ""]
     for p in pl["projects"]:
-        L += [f"### {p['name']} (dbt Cloud project {p['id']})", ""]
+        L += [f"### {p['name']} (dbt Cloud project {ref(p)})", ""]
         if p["status"] == "defer":
             L += [f"Not converted: {p['reason']}", ""]
             continue
+        if p.get("upstream"):
+            L.append(f"- Reads models of: {', '.join(p['upstream'])}")
         L += [f"- Primary environment: {p['primary_env_name']} (`{p.get('default_target')}` output; dbt {p.get('dbt_version')})",
               f"- dbt Core requirements: {', '.join(p.get('requirements') or [])}",
               f"- dbt project: `src/{pkg}/dbt_projects/{p['slug']}` " + ("(copied)" if p.get("dbt_dir") else
@@ -116,7 +128,7 @@ def migration_md(pl: dict[str, Any], pkg: str) -> str:
         L.append("")
     L += ["## Jobs", ""]
     for j in pl["jobs"]:
-        L += [f"### {j['name']} (job {j['id']}, {j['kind']}, environment {j['environment']})", ""]
+        L += [f"### {j['name']} (job {ref(j)}, {j['kind']}, environment {j['environment']})", ""]
         if j["steps"]:
             L += ["dbt Cloud steps: " + "; ".join(f"`{s}`" for s in j["steps"]), ""]
         if j["status"] != "convert":
@@ -127,7 +139,7 @@ def migration_md(pl: dict[str, Any], pkg: str) -> str:
                   + (f", {len(j['run_operations'])} run-operation assets" if j["run_operations"] else ""),
                   f"- Trigger: " + (f"schedule `{j['schedule']['cron']}` UTC" if j["schedule"] else "") +
                   ("; " if j["schedule"] and j["triggers"] else "") +
-                  "; ".join(f"after `{t.get('upstream_job') or t['job_id']}` ({'/'.join(t['statuses'])}, {t['mode']})" for t in j["triggers"]) +
+                  "; ".join(f"after `{t.get('upstream_job') or t['ref']}` ({'/'.join(t['statuses'])}, {t['mode']})" for t in j["triggers"]) +
                   ("on demand" if not j["schedule"] and not j["triggers"] else ""),
                   f"- Run tags: `{json.dumps(j['tags'])}`", ""]
         if j["differences"]:

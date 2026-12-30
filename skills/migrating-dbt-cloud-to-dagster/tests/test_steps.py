@@ -34,3 +34,8 @@ def test_two_word_commands_and_errors():
     assert parse_step("dbt docs generate").command == "docs generate"
     assert parse_step("dbt build --select 'unbalanced").error
     assert parse_step("dbt build --bogus-flag").unknown == ["--bogus-flag"]
+
+
+def test_global_flags_before_the_command():
+    s = parse_step("dbt --warn-error build --select tag:daily")
+    assert s.command == "build" and s.select == ["tag:daily"] and "--warn-error" in s.carried

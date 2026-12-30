@@ -40,7 +40,10 @@ def test_dbt_pins():
     pins, note = profiles.dbt_pins("1.9.0-latest", ["dbt-snowflake"])
     assert pins == ["dbt-core~=1.9.0", "dbt-snowflake~=1.9.0"] and "1.9" in note
     pins, note = profiles.dbt_pins("latest", ["dbt-snowflake"])
-    assert pins[0] == "dbt-core>=1.10" and "release track" in note
+    # a release track names no version: pinned to the minor that parsed the project, never an open range
+    assert pins[0] == f"dbt-core~={profiles.installed_dbt()}.0" and "latest" in note and not any(p.startswith("dbt-core>=") for p in pins)
+    pins, note = profiles.dbt_pins("fusion-stable", ["dbt-snowflake"])
+    assert pins[0].startswith("dbt-core~=1.") and profiles.is_fusion("fusion-stable") and profiles.is_fusion("2.0.1") and not profiles.is_fusion("1.9.0")
 
 
 def test_connection_type_strips_adapter_version():
