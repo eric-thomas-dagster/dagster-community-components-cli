@@ -25,7 +25,7 @@ The full edition of this skill converts an export with scripts. Here you apply t
 
 1. Producers: for each condition, the jobs that add it on OK (`AddEvents`, `OUTCOND +`, `Event:Add` / `DOCOND` in an `If OK`). Jobs that add it on another status are *failure producers*.
 2. For each wait: deps on every producer (not itself). Several producers: Dagster waits for all of them (note it). Only failure producers: the waiter is started by an `event_automation` (`step_error` -> `materialize`), not by deps. No producer at all: external asset `ctm_condition/<condition in lower snake case>` and a dep on it.
-3. `Flow` `Sequence: [A, B]`: B depends on A (`OTHER_FOLDER:A` names another folder's job).
+3. `Flow` `Sequence: [A, B]`: B depends on A (`OTHER_FOLDER:A` names another folder's job). Then look for loops across Flow and conditions: a loop is broken as in [mapping.md](mapping.md#order-flow-and-conditions), before you write any `deps`.
 4. `Run` / `DOFORCEJOB` actions: the target is started by an `event_automation` from the forcing job's status. Forcing a folder (no job name) starts the folder's first jobs; the rest follow by deps. A target not in the export is a finding.
 5. Dummy jobs and `RunAsDummy: true` get no asset. Repeat until nothing changes: a dep on a Dummy is replaced by the Dummy's own deps, and the waiter also takes the Dummy's external-condition deps.
 
@@ -46,7 +46,7 @@ Decide in this order; the first that matches wins:
 4. Folder `OrderMethod: Manual` -> manual.
 5. No day the schedule can hold and no deps -> manual.
 6. Waits for a job in another folder, an external condition, or a job decided in 1-4 (or by this rule) -> automation rule. Repeat until no job changes.
-7. Otherwise scheduled. A scheduled job whose scheduled upstreams all have the **same days** rides in their run; if any upstream has different days, it becomes rule-driven (rule 6's `cron` at its own order time).
+7. Otherwise scheduled. A scheduled job whose scheduled upstreams all have the **same days** rides in their run; if any upstream has different days, it becomes rule-driven (rule 6's `cron_and_all_deps_updated` at its own order time).
 
 ## Folder schedules
 
@@ -58,7 +58,7 @@ Decide in this order; the first that matches wins:
 ## Automation rules
 
 - One rule per distinct (kind, cron, ignored deps, time zone, calendar), with `selection` = the waiting assets as `key:"<a>" or key:"<b>"`, named `controlm_wait_<n>`.
-- Kind: the job has a schedule -> `cron: <its first schedule's cron>`; all its in-conditions OR, ungrouped -> `any_deps_updated_since_cron: <cron>` instead. No schedule -> `preset: eager` (all OR: `preset: any_of_updated`).
+- Kind: the job has a schedule -> `cron_and_all_deps_updated: <its first schedule's cron>`; all its in-conditions OR, ungrouped -> `any_deps_updated_since_cron: <cron>` instead. No schedule -> `preset: eager` (all OR: `preset: any_of_updated`).
 - `cron_timezone`: the job's time zone. Calendar: a named calendar -> `calendar_condition: holiday` + `holidays: <its dates>`; else the schedule's `calendar_condition` and `holidays`.
 - Deps whose condition date is not ODAT (`PREV`, `****`, `AnyDate`, `PreviousOrderDate`) go in `ignore_selection`.
 - A job with several schedules uses the first for its rule (note it); a weekday gate is not part of the rule (the asset's `run_window_only_on` still applies).

@@ -5,7 +5,7 @@ license: MIT
 compatibility: Best in Claude Code or another agent with a shell. Building and checking the Dagster project needs Python 3.10+, uv (uvx) and network access to PyPI; the Control-M export is only read as text. Needs no environment variables, API keys or credentials, and sends no data anywhere.
 metadata:
   author: Eric Thomas
-  version: "1.1.0"
+  version: "1.2.0"
 ---
 
 # Control-M to Dagster: spec, then rewrite
@@ -23,7 +23,7 @@ This is the slim edition of the Control-M migration skill from Eric's component 
 ## Companion skills and tools
 
 - **`dagster-expert` (load it).** The authority for Dagster APIs. It ships in Dagster's `dagster` plugin (`/plugin install dagster@dagster`, from github.com/dagster-io/skills). Check every Dagster name and signature with it, `dg --help`, `dg list components --json` or the installed source. Never write a Dagster API from memory.
-- **Create the project with the CLI**, never by hand: `uvx create-dagster project <name> --uv-sync`, then `uv add "dagster-community-components[sql-asset,object-store-copy-asset,sftp]"` (0.10.290 or later; extras only for the job types you have) and `dg scaffold defs ...` for new definitions.
+- **Create the project with the CLI**, never by hand: `uvx create-dagster project <name> --uv-sync`, then `uv add "dagster-community-components[sql-asset,object-store-copy-asset,sftp]"` (0.10.322 or later; extras only for the job types you have) and `dg scaffold defs ...` for new definitions.
 - **Components first.** Every Control-M job type in [references/mapping.md](references/mapping.md) has a component. If the `dagster-component` CLI is installed, run `dagster-component info <id>` and `schema <id> --format json` before writing a `defs.yaml`; otherwise read the field list with `dg list components --json` or the component's README. Never invent a component id or field.
 
 ## Hard rules
@@ -149,7 +149,7 @@ Every key named must exist in the loaded definitions.
 | `pool` | One slot per step; Control-M quantities above 1, shared locks and several resources do not fit | `resource_gate` with one `resource_gate_resource` ([references/mapping.md](references/mapping.md#resources-reruns-and-hosts)) |
 | `resource_gate` | Holds live in SQLite under `$DAGSTER_HOME`: runs in separate containers or hosts do not see each other's holds | `database_url_env_var` on the `resource_gate_resource` (Postgres / MySQL) when runs do not share one host |
 | cyclic `cron_schedule` | Starts a tick even while the last cycle runs; Control-M never overlaps cycles | `if_running: skip` on every cyclic schedule |
-| automation rule `cron` | Runs once every dependency updated since the cron tick (the job's order time); OR and mixed groups become AND | `any_deps_updated_since_cron` when all in-conditions are OR; declare mixed groups |
+| automation rule `cron_and_all_deps_updated` | Runs once when the order time has passed and every dependency has updated since the last run; the condition's date is not matched, and OR and mixed groups become AND | `any_deps_updated_since_cron` when all in-conditions are OR; declare condition dates and mixed groups |
 | `event_automation` | Reacts after the fact from a sensor (starts stopped); Control-M runs the action inside the job's completion | Turn it on at cutover; declare `on-do actions: preserved (sensor)` |
 | `controlm_integration` | The job stays in Control-M; Dagster orders it with the run's date as ODATE and waits | Mark it `bridged` and plan the port |
 
@@ -202,6 +202,8 @@ State the go/no-go outcome, every job's outcome, every equivalence row, the loss
 
 - **Feed every file at once.** Conditions cross folders and calendars live in a separate export; a folder read alone looks like it waits for "external" conditions that another folder adds.
 - **Defaults apply.** `Defaults` (JSON) set Host, RunAs, Application, variables, When and even `If` actions for every job: merge them into each job before writing the spec.
+- **A rerun limit is not a retry.** `RerunLimit` / `MAXRERUN` does nothing without a rerun action; do not turn it into retries by itself.
+- **Loops.** A flow whose last job starts its first one again is one cyclic schedule over the chain, never circular `deps`.
 - **Dummy jobs.** No asset; rewire deps through them, including the conditions they add (a Dummy that only adds a condition at the end of a flow passes its upstreams to the waiters).
 - **Confirm and manual folders.** No schedule: an operator materializes the job (that start is the confirmation); jobs after it follow by their dependencies.
 - **Folder time.** A folder schedule fires at the earliest FromTime of its first jobs, else at the New Day time (default 00:00, ask). A later job with a later FromTime waits in a `wait_until_asset` `time_of_day` gate.

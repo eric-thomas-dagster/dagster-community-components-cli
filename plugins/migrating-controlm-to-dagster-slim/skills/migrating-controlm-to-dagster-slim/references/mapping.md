@@ -97,13 +97,17 @@ One `sap_rfc_resource` per SAP connection profile; every SAP asset sets `sap_rfc
 
 ## Application plug-ins
 
-Search first (`dagster-component search "<vendor> <action>" --json`) and read the schema; prefer the general component. These exist in 0.10.290:
+Search first (`dagster-component search "<vendor> <action>" --json`) and read the schema; prefer the general component. These exist in 0.10.322:
 
 | Control-M plug-in | Component |
 |---|---|
 | Databricks, dbt Cloud, Snowflake, Kubernetes job, AWS Step Functions, AWS Glue, AWS Batch, BigQuery, Redshift Data | `deferred_external_job` `backend: databricks \| dbt_cloud \| snowflake \| kubernetes_job \| step_functions \| glue_job \| aws_batch \| bigquery \| redshift_data` (starts the job, a sensor polls it; no run slot held) |
 | Informatica (PowerCenter / IDMC) | `informatica_powercenter_workspace` (`InformaticaPowerCenterWorkspaceComponent`) / `informatica_workspace` (`InformaticaWorkspaceComponent`) |
 | Azure Data Factory | `azure_data_factory` (`AzureDataFactoryComponent`) |
+| Azure Blob, S3, GCS copies written as an application plug-in | `object_store_copy_asset`, as for `Job:FileTransfer`; a delete or create-container action: `shell_command_asset` with the cloud's CLI |
+| Google Dataflow | `google_dataflow` (`GoogleDataflowComponent`), or `shell_command_asset` with `gcloud dataflow jobs run` |
+| a plug-in that only calls an HTTP API (Logic Apps, Azure Pipelines, webhooks) | search for the vendor first; none: `shell_command_asset` with `curl --fail`, polling until the job ends, credentials from the environment |
+| ServiceNow ticket | `servicenow_record_upsert`; opened when a job fails: `event_automation` `webhook` |
 | SSIS | `ssis_workspace` (`SsisWorkspaceComponent`) |
 | AWS Lambda | `lambda_invoke_asset` (`LambdaInvokeAssetComponent`) |
 | Azure Batch | `azure_batch_task_asset` (`AzureBatchTaskAssetComponent`) |
@@ -120,9 +124,11 @@ Each of these takes its credentials by env var name or a shared connection `reso
 |---|---|---|
 | `Flow` `Sequence: [A, B, C]` | `deps`: B on A, C on B | MECH |
 | `WaitForEvents` / `INCOND` for a condition a job in the same folder adds (`AddEvents`, `OUTCOND SIGN="+"`, `Event:Add` in an OK `If`) | `deps` on the adding job's asset | MECH |
-| the same, added in another folder of the export | `deps` on that asset, plus an `automation_condition_applicator` rule on the waiting job: `cron: <the waiting job's order time>` with `cron_timezone` (Dagster's `on_cron`: once the tick has passed and every dependency updated since, run once) | JUDG |
+| the same, added in another folder of the export | `deps` on that asset, plus an `automation_condition_applicator` rule on the waiting job: `cron_and_all_deps_updated: <the waiting job's order time>` with `cron_timezone`: runs once when the tick has passed **and** every dependency has updated since the job's last run, in either order. (Do not use `cron:` here: it only counts updates after the tick, so an upstream that finished before the job's FromTime is missed and the job never runs.) | JUDG |
+| ... difference to declare | Control-M matches the condition's order date; the rule takes any update since the waiter's last run, so an update left from a day the waiter did not run counts | JUDG |
 | a condition nothing in the export adds | `external_asset_catalog` asset `ctm_condition/<name>` (`description`: who must report it), `deps` on it, and the same rule | JUDG |
 | waiting job not scheduled at all (Confirm aside) | rule `preset: eager` | JUDG |
+| a Flow or conditions that form a **loop** (C adds a condition A waits for; a Dummy or an operator adds it the first time): a chain that repeats all day | an asset graph cannot loop, and Dagster refuses to load one. Drop the edge that closes the loop (the wait of the job the Dummy starts), keep A -> B -> C as `deps`, and put the whole chain in **one** schedule at the jobs' cyclic interval with `if_running: skip`: one run is one lap. Header line for the dropped edge; declare that a new lap starts on the interval, not when the last one ends | JUDG |
 | all in-conditions OR (`"OR"` in `Events`, `AND_OR="O"`) | rule `any_deps_updated_since_cron: <order time>` (or `preset: any_of_updated` when unscheduled) | JUDG |
 | mixed `(A AND B) OR C` | AND; declare `OR conditions: not preserved` | JUDG |
 | `OrderDate` other than ODAT (`PreviousOrderDate`, `AnyDate`, `PREV`, `****`) | keep the `deps` for lineage and add `ignore_selection: 'key:"<that asset>"'` to the rule; declare `condition dates: not preserved` | JUDG |
@@ -146,9 +152,11 @@ A rule's `selection` names assets as `key:"<asset>"` joined with ` or `. Rules l
 | quantity above 1, shared control (`TYPE="S"`), several resources on one job | `resource_gate: {resource_key: ctm_resource_gate, counters: {<NAME>: <qty>}, locks: {<NAME>: shared\|exclusive}}` on the job, and one `resource_gate_resource` (`resource_key: ctm_resource_gate`, `counters: {<NAME>: <capacity>}`) in `defs/ctm_resources/`; every job touching that resource uses the gate, not a pool | JUDG |
 | gate capacity and storage | capacity = the resource's Control-M maximum (`ctm run resources::get`; unknown: the largest quantity one job asks for, as a finding). Holds live in SQLite under `$DAGSTER_HOME` by default: fine on one host; when runs execute in separate containers or hosts set `database_url_env_var: CTM_GATE_DB_URL` (Postgres / MySQL) | JUDG |
 | components with `resource_gate` | `shell_command_asset`, `sql_asset`, `ssh_asset`, `wait_until_asset`, `object_store_copy_asset`, `spark_submit_asset`, `sap_job_trigger_asset`; not the bridge | - |
-| `RerunLimit` `Times` / `Every` / `Units`, `MAXRERUN` (non-cyclic), `If NOTOK` -> `Action:Rerun` | `retry_policy_max_retries: <Times>`, `retry_policy_delay_seconds: <Every in seconds>` (Units Minutes x 60, Hours x 3600, Days x 86400); `Action:Rerun` with no rerun limit: one retry | MECH |
+| a rerun action: `If NOTOK` -> `Action:Rerun`, `DOACTION ACTION="RERUN"`, with the limit `RerunLimit` `Times` / `MAXRERUN` | `retry_policy_max_retries: <limit>` (the limit counts reruns, not the first run), `retry_policy_delay_seconds: <the rerun interval in seconds>` (`Every` + `Units`; XML `INTERVAL`: `00010M` = 10 minutes, `00002H` = 2 hours). `Action:Rerun` and no limit (or 0): Control-M does not rerun; no retries | MECH |
+| **a rerun limit and no rerun action** (the common case in real exports) | no retries: the limit only caps reruns that an action asks for, so a failed job stays failed. Decision-record line `reruns: preserved (limit <n>, no rerun action: Control-M does not rerun by itself)`, and ask whether the team wants retries now | MECH |
 | one quantitative resource, quantity above 1, and no gate wanted | `pool: ctm_<name>` with limit = maximum / quantity (exact only when every user takes the same quantity): declare | JUDG |
 | folder-level resources | on every job of the folder | MECH |
+| `OnFail: Keep`, `ONFAIL="K"` / `"WAIT"` (a failed job keeps its resource until it is rerun OK) | not preserved: pools and gates release when the step ends, whatever its outcome (`R`, release, is the default and matches): decision-record line | JUDG |
 | `Host`, `NODEID` | runs on the code location (declare), or `ssh_asset` (`host_env_var: CTM_SSH_HOST_<HOST>`, `username_env_var: CTM_SSH_USER_<RUNAS>`, `private_key_path_env_var: CTM_SSH_KEY_PATH_<RUNAS>`, `known_hosts_check: true`, `commands`) | JUDG |
 | `RunAs`, `RUN_AS` | `run_as_user: <user>` on `shell_command_asset` (sudo, POSIX; sudoers NOPASSWD), or declare | JUDG |
 | `ssh_asset` for an agent host | `ssh_asset` also takes `resource_key` (an `ssh_resource`), `template_vars`, `run_window`, `pool`, `resource_gate`, `success_exit_codes`, `timeout_seconds: 86400`; an embedded script goes in `commands` as a heredoc. It has no `fail_on_output_pattern` / `succeed_on_output_pattern`: a job with output rules keeps `shell_command_asset`, or declare | JUDG |
@@ -161,6 +169,7 @@ Shared mail settings for `event_automation` email actions: `smtp_host_env_var: S
 | Control-M | Dagster | Class |
 |---|---|---|
 | `If CompletionStatus NOTOK` -> `Mail` / `ON CODE="NOTOK"` + `DOMAIL` | `event_automation` `when: [{type: step_error, asset_keys: [<asset>, ...], only_final_failures: true}]`, `then: [{type: email, ..., to: [...], subject_template: "{asset_key} failed for {timestamp}", body_template: "Run {run_id}: {url}"}]` | MECH |
+| the same on a job with a rerun action | `only_final_failures: true` mails once, after the last retry; Control-M runs the On-Do actions after every run that ends NOTOK. Set it `false` for a mail per attempt, and declare which you chose | JUDG |
 | `If CompletionStatus OK` -> `Mail` | `when: [{type: asset_materialized, asset_keys: [<asset>]}]` -> `email` | MECH |
 | `If CompletionStatus ANY` -> an action | `when` with both triggers (`step_error` and `asset_materialized`; triggers are OR) | MECH |
 | mail details | `To` and `CC` both in `to`; `AttachOutput`: not attached (the body links the run: declare); no `Subject`: `"{asset_key} ended NOTOK"`; `from_addr: "{{ env.CTM_MAIL_FROM }}"`; `%%JOBNAME` -> `{asset_key}`, ODATE / date tokens -> `{timestamp}` | MECH |
@@ -179,6 +188,7 @@ Shared mail settings for `event_automation` email actions: `smtp_host_env_var: S
 | `Notify:DoesNotStart`, `SHOUT WHEN="LATESUB"` | the same freshness fields (stale if not done by then; Dagster has no "not started" signal on an asset), declared | JUDG |
 | `Notify:ExecutionTime`, `SHOUT WHEN="EXECTIME"` | `event_automation` `run_stuck` (`max_running_seconds`, fires while running) or `run_duration` (`max_duration_seconds`, after the end), filtered by the run's `job_name`: per job only when the asset runs in its own job, else per folder run (declare) | JUDG |
 | `Action:Output`, `Action:CaptureOutput`, `StopCyclicRun` | not converted: decision-record line | NONE |
+| `Job:SLAManagement` (a job at the end of a flow that watches the service's deadline) | no asset: the jobs before it are the service. `CompleteBy` (a clock time): `freshness_cron` + `freshness_max_lag_minutes` on the last job. `CompleteIn` (`HH:MM` after the start): `event_automation` `run_stuck` with `max_running_seconds` on the folder's `job_name`. Its `If:SLA:*` actions become that automation's actions. `ServicePriority` and the run-time tolerances have no counterpart: decision-record line | JUDG |
 | folder-level `If` / `Notify` (the folder ended OK / NOTOK) | the folder's scheduled run: set `job_name: <folder_id>_job` on its `cron_schedule` and use `event_automation` `run_status` (`status: FAILURE` / `SUCCESS`, `job_name: <folder_id>_job`). A rule-driven or manual folder has no single run: `step_error` over `group:<folder_id>` fires per job; declare | JUDG |
 
 ## Connection profiles

@@ -72,7 +72,8 @@ Source (abridged from the export; `Defaults` set `Host fin-agent-01`, `RunAs fin
   "WaitForGLExtract": {"Type": "Job:FileWatcher:Create", "Path": "/data/fin/inbound/gl_extract_*.csv",
                        "SearchInterval": "60", "TimeLimit": "120", "MinimumSize": "1KB", "When": {"FromTime": "1800"}},
   "LoadGL": {"Type": "Job:Command", "Command": "%%DATA_ROOT/bin/load_gl.sh --date %%$ODATE --prev %%$CALCDATE %%$ODATE -1",
-             "RerunLimit": {"Times": "2", "Units": "Minutes", "Every": "5"}, "GLSlots": {"Type": "Resource:Semaphore", "Quantity": "1"}},
+             "RerunLimit": {"Times": "2", "Units": "Minutes", "Every": "5"},
+             "IfFailed": {"Type": "If", "CompletionStatus": "NOTOK", "Again": {"Type": "Action:Rerun"}}, "GLSlots": {"Type": "Resource:Semaphore", "Quantity": "1"}},
   "AggregateDaily": {"Type": "Job:Database:SQLScript", "ConnectionProfile": "WAREHOUSE_DB",
                      "SQLScript": "/data/fin/sql/aggregate_daily.sql", "Autocommit": "Y", "OutputSQLOutput": "Y"},
   "ReconcileBalances": {"Type": "Job:EmbeddedScript", "FileName": "reconcile.sh",
@@ -334,7 +335,7 @@ Source (abridged):
 #
 # Decision record:
 # - order (flow and conditions): preserved (deps)
-# - cross-folder conditions: preserved: rule `cron` 0 21 * * 1-5 America/New_York waits for every dependency updated since 21:00
+# - cross-folder conditions: preserved: rule `cron_and_all_deps_updated` 0 21 * * 1-5 America/New_York runs once 21:00 has passed and every dependency has updated, in either order
 # - condition dates: not preserved: MARKET_DATA_READY (PreviousOrderDate) is not date-matched; the rule ignores it
 # - schedule: preserved through the rule (no cron_schedule: the folder waits for FIN_EOD)
 # - plug-ins: not preserved natively: RefreshBO bridged (ordered in Control-M with the run's date as ODATE)
@@ -437,7 +438,7 @@ attributes:
   rules:
     - name: fin_reporting_wait
       selection: 'key:"fin_reporting__buildriskcube" or key:"fin_reporting__refreshbo" or key:"fin_reporting__publishreport"'
-      cron: "0 21 * * 1,2,3,4,5"
+      cron_and_all_deps_updated: "0 21 * * 1,2,3,4,5"
       cron_timezone: America/New_York
       ignore_selection: 'key:"ctm_condition/market_data_ready"'
 ```
@@ -495,13 +496,13 @@ The `If NOTOK` -> `Run FIN_RECOVERY/RestoreLastReport` action would be one more 
 | FIN_EOD ordered on FIN_WORKDAYS at 18:00 EST | `fin_eod_schedule_1` `0 18 * * 1,2,3,4,5` America/New_York | none |
 | WaitForGLExtract: 120 min, every 60 s, 1KB | `wait_until_asset` 7200 s / 60 s / 1024 bytes | none |
 | LoadGL `%%$ODATE`, `%%$CALCDATE %%$ODATE -1` | `{ds_nodash}`, `{prev_ds_nodash}` | the schedule tick's date, not an ODATE kept across midnight |
-| LoadGL RerunLimit 2 every 5 min | 2 retries, 300 s | none |
+| LoadGL On NOTOK rerun, limit 2, every 5 min | 2 retries, 300 s | none |
 | GLSlots semaphore, LedgerLock mutex | pools `ctm_glslots`, `ctm_lock_ledgerlock` | limits set on the instance at cutover |
 | ReconcileBalances exit 4 is OK | `success_exit_codes: [4]` | none |
 | EodComplete adds FIN_EOD_COMPLETE | Dummy removed; deps on `fin_eod__sendtopartner` | none |
 | MonthEndClose Confirm, L1 | no schedule | an operator starts it on the last day |
 | PollPrices every 15 min 08:00-17:00 | `*/15 8-16 * * 1-5` + `run_window` | each tick its own date |
-| FIN_REPORTING waits for FIN_EOD_COMPLETE, 21:00 | rule `cron: 0 21 * * 1-5` over the folder | waits for the update since the tick, not a date-matched condition |
+| FIN_REPORTING waits for FIN_EOD_COMPLETE, 21:00 | rule `cron_and_all_deps_updated: 0 21 * * 1-5` over the folder | takes any update since the last run, not a date-matched condition |
 | MARKET_DATA_READY (PreviousOrderDate) | external asset, ignored by the rule | date not matched; lineage only |
 | RefreshBO (BusinessObjects) | `controlm_integration` bridge | stays in Control-M until ported |
 | PublishReport `%%$PREV` | loud stub | deferred |
