@@ -3,7 +3,7 @@ description: Migrate a dbt Cloud account (or one job) to dbt Core orchestrated b
 argument-hint: "[export folder] [job id]"
 ---
 
-Migrate the dbt Cloud jobs in the Admin API export at `$ARGUMENTS` (if empty, ask for the export folder, or print the export calls from the skill's `references/intake-and-cutover.md` for the user to run with their own token) to dbt Core orchestrated by Dagster, following the `migrating-dbt-cloud-to-dagster-slim` skill. Read its SKILL.md first, then `references/intake-and-cutover.md` when there is more than one job.
+Migrate the dbt Cloud jobs at `$ARGUMENTS`: an Admin API export, Terraform files or `dbt-jobs-as-code` YAML (the skill's `references/job-files.md` for the last two). If empty, look for such files in the repository, then ask for the folder, or print the export calls from the skill's `references/intake-and-cutover.md` for the user to run with their own token. The target is dbt Core orchestrated by Dagster, following the `migrating-dbt-cloud-to-dagster-slim` skill. Read its SKILL.md first, then `references/intake-and-cutover.md` when there is more than one job.
 
 1. **Preflight and inventory.** Do the skill's preflight: the access URL, the projects in scope, the repositories checked out at the production branch. Inventory every project, environment and job: kind (deleted, ci, merge, scheduled, triggered, manual), primary environment, MECH / JUDG / NONE, upstream jobs of triggered jobs, credential and variable names (never values). Write `rewrite/inventory.md` and `rewrite/migration-log.md`.
 2. **Plan.** Show what converts, what is deferred and why, the differences with no Dagster equivalent, and the questions the export cannot answer. Wait for the user's go-ahead before writing Dagster code.
