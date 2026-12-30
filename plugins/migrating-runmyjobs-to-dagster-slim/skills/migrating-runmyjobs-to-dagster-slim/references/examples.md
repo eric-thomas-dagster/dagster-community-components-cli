@@ -1,6 +1,6 @@
 # Worked examples
 
-Three units, each with the XML it comes from, the `defs.yaml`, the header and decision record, and a test. The YAML and tests below load and pass on Dagster 1.13.35 with dagster-community-components 0.10.280 (`dg check defs`, `pytest`). Copy the closest one.
+Four units, each with the XML it comes from, the `defs.yaml`, the header and decision record, and a test. The YAML and tests below load and pass on Dagster 1.13.35 with dagster-community-components 0.10.322 (`dg check defs`, `pytest`). Copy the closest one.
 
 ## Contents
 
@@ -8,6 +8,7 @@ Three units, each with the XML it comes from, the `defs.yaml`, the header and de
 - [1. A scheduled chain with a restart handler and a precondition](#1-a-scheduled-chain-with-a-restart-handler-and-a-precondition)
 - [2. Script types: Perl, SQLPLUS, JDBC](#2-script-types-perl-sqlplus-jdbc)
 - [3. A chain started by an outside event or a file](#3-a-chain-started-by-an-outside-event-or-a-file)
+- [4. Values between calls, an event for another job, a file given at submit](#4-values-between-calls-an-event-for-another-job-a-file-given-at-submit)
 - [Equivalence rows for these units](#equivalence-rows-for-these-units)
 
 ## Test helpers
@@ -73,14 +74,14 @@ Source (a small CAR):
 <SubmitFrame><Name>SF</Name><SubmitFrameElement><Unit>Days</Unit><EveryNumberOf>1</EveryNumberOf><StartTime>9000000</StartTime></SubmitFrameElement></SubmitFrame>
 ```
 
-Spec facts: two steps, one call each; step `extract` restarts on Error up to 2 times; step `load` has a precondition on window `BIZ`, which is not in the export; job group `JG` binds frame `SF` (daily, start 9000000 ms after midnight = 02:30) to the chain; no time zone in the export.
+Spec facts: two steps, one call each; step `extract` restarts on Error with `RestartCount` 2, which on a step includes the first run, so one retry; step `load` has a precondition on window `BIZ`, which is not in the export; job group `JG` binds frame `SF` (daily, start 9000000 ms after midnight = 02:30) to the chain; no time zone in the export.
 
 Expected behaviour:
 
 | Call | Default run | If `extract` fails every attempt | Source |
 |---|---|---|---|
-| `extract` | Completed | Error after 3 attempts | read from XML |
-| `load` | Completed | not started | read from XML |
+| `extract` | Completed | Error after 2 attempts | read from XML |
+| `load` | Completed | Skipped (not run) | read from XML |
 
 `src/<pkg>/defs/nightly/defs.yaml`:
 
@@ -90,13 +91,13 @@ Expected behaviour:
 # NIGHTLY/extract: replaced by `nightly__extract`
 # NIGHTLY/load: replaced by `nightly__load`
 # SF (submit frame, via job group JG): replaced by schedule `nightly_schedule_1`
-# NIGHTLY#handler1 (step extract: on Error RestartStep, RestartCount 2): replaced by retry_policy_max_retries 2 on `nightly__extract`
+# NIGHTLY#handler1 (step extract: on Error RestartStep, RestartCount 2): replaced by retry_policy_max_retries 1 (the step's count of 2 includes the first run) on `nightly__extract`
 # NIGHTLY#precondition1 (step load: time window GLOBAL.BIZ): dropped: window BIZ is not in the export; not enforced
 #
 # Decision record:
 # - step order and parallel calls: preserved (nightly__load depends on nightly__extract)
-# - schedule: preserved: 30 2 * * * (StartTime 9000000 ms); time zone not preserved: the export names none, UTC assumed
-# - status handlers: preserved: RestartStep becomes retry_policy_max_retries 2 (delay 0 in the export)
+# - schedule: preserved: 30 2 * * * (StartTime 9000000 ms), no overlapping runs; time zone not preserved: the export names none, UTC assumed
+# - status handlers: preserved: RestartStep with RestartCount 2 becomes retry_policy_max_retries 1 (delay 0 in the export)
 # - time windows / preconditions: not preserved: BIZ not in the export
 # - run as user: preserved (no RunAsUser set)
 # - failure semantics: preserved (a failed extract stops load)
@@ -104,7 +105,7 @@ type: dagster_community_components.ShellCommandAssetComponent
 attributes:
   asset_name: nightly__extract
   command: echo hi
-  retry_policy_max_retries: 2
+  retry_policy_max_retries: 1
   group_name: nightly
   kinds: [runmyjobs]
   description: "[RunMyJobs: NIGHTLY/extract, definition EXTRACT, Shell]"
@@ -127,6 +128,7 @@ attributes:
   cron_expression: "30 2 * * *"
   execution_timezone: UTC
   asset_keys: [nightly__extract, nightly__load]
+  if_running: skip   # RunMyJobs skips a start that falls during the last run
   default_status: STOPPED
 ```
 
@@ -168,7 +170,7 @@ def test_extract_fails_load_not_run(monkeypatch):
     res = _job(load(dry_run=False)).execute_in_process(instance=dg.DagsterInstance.ephemeral(), raise_on_error=False)
     assert not res.success
     assert {e.asset_key for e in res.get_asset_materialization_events()} == set()     # load not started
-    assert len([e for e in res.all_events if e.event_type_value == "STEP_UP_FOR_RETRY"]) == 2
+    assert len([e for e in res.all_events if e.event_type_value == "STEP_UP_FOR_RETRY"]) == 1
 ```
 
 ## 2. Script types: Perl, SQLPLUS, JDBC
@@ -383,6 +385,114 @@ def test_chain_runs_in_dry_run():
         dg.AssetKey("isu_read_bill__read"), dg.AssetKey("isu_read_bill__bill")}
 ```
 
+## 4. Values between calls, an event for another job, a file given at submit
+
+Chain `NIGHT_LOAD`: `count` sets the Out parameter `ROWS`; `load` takes it as a reference parameter and its step has an Error handler `Continue`; `report` has the precondition `ROWS === '42'` and raises `LOAD_DONE` on Completed. `ARCHIVE` has a submit frame daily at 23:00 and waits for `LOAD_DONE` (`AutoSubmit` `Never`). `SEND_FILE` is started by a person, with a mandatory parameter `IN_FILE`. No Python is needed.
+
+`src/<pkg>/defs/night_load/defs.yaml` (header left out):
+
+```yaml
+type: dagster_community_components.ShellCommandAssetComponent
+attributes:
+  asset_name: night_load__count
+  interpreter: bash
+  # The last line is added: it prints the Out parameter ROWS.
+  script: |
+    ROWS=${TEST_ROWS:-42}
+    echo "$ROWS"
+  return_last_stdout_line: true
+  group_name: night_load
+---
+type: dagster_community_components.ShellCommandAssetComponent
+attributes:
+  asset_name: night_load__load
+  interpreter: bash
+  script: |
+    echo "loading $ROWS rows"
+    exit 7
+  env_from_upstream: {ROWS: night_load__count}   # reference parameter
+  continue_on_failure: true                      # step handler Error: Continue
+  failure_check: warn
+  group_name: night_load
+---
+type: dagster_community_components.ShellCommandAssetComponent
+attributes:
+  asset_name: night_load__report
+  interpreter: bash
+  # The first line is added: the precondition ROWS === '42'. False: skipped, the chain goes on.
+  script: |
+    [ "$ROWS" = "42" ] || exit 99
+    echo "report done"
+  env_from_upstream: {ROWS: night_load__count}
+  skip_on_exit_code: 99
+  on_success_asset_keys: [rmj_event/load_done]   # raised on Completed only, not when skipped
+  deps: [night_load__load]
+  group_name: night_load
+---
+type: dagster_community_components.AssetJobComponent
+attributes:
+  job_name: night_load
+  asset_keys: [night_load__count, night_load__load, night_load__report, rmj_event/load_done]
+---
+type: dagster_community_components.ShellCommandAssetComponent
+attributes:
+  asset_name: archive
+  interpreter: bash
+  script: echo "archiving"
+  deps: [rmj_event/load_done]
+  group_name: archive
+---
+type: dagster_community_components.AutomationConditionApplicatorComponent
+attributes:
+  if_not_applied: error
+  rules:
+    - name: archive_at_23_after_load_done
+      selection: 'key:"archive"'
+      cron_and_all_deps_updated: "0 23 * * *"   # the frame AND the event, in either order
+      cron_timezone: Europe/Brussels
+---
+type: dagster_community_components.ShellCommandAssetComponent
+attributes:
+  asset_name: send_file
+  command: echo "sending $IN_FILE"
+  env_from_config: {IN_FILE: null}               # mandatory, given at submit
+  group_name: send_file
+---
+type: dagster_community_components.AssetJobComponent
+attributes:
+  job_name: send_file
+  asset_keys: [send_file]
+  description: "Started by hand. Run config: ops.send_file.config.IN_FILE"
+```
+
+`definitions.py` applies the rules, as in example 3.
+
+```python
+import dagster as dg
+import pytest
+
+from tests.helpers import load
+
+
+def keys(result):
+    return {e.asset_key.to_user_string() for e in result.get_asset_materialization_events()}
+
+
+@pytest.mark.parametrize("rows,raised", [("42", True), ("41", False)])
+def test_failure_tolerated_and_event_only_on_a_real_success(monkeypatch, rows, raised):
+    monkeypatch.setenv("TEST_ROWS", rows)
+    res = load(dry_run=False).resolve_job_def("night_load").execute_in_process()
+    assert res.success
+    assert keys(res) == {"night_load__count", "night_load__load", "night_load__report"} | ({"rmj_event/load_done"} if raised else set())
+
+
+def test_file_must_be_given():
+    job = load(dry_run=False).resolve_job_def("send_file")
+    with pytest.raises(dg.DagsterInvalidConfigError):
+        job.execute_in_process()
+    assert job.execute_in_process(run_config={"ops": {"send_file": {"config": {"IN_FILE": "/data/a.csv"}}}}).success
+```
+
 ## Equivalence rows for these units
 
 | RunMyJobs | Dagster | Difference |
@@ -390,4 +500,5 @@ def test_chain_runs_in_dry_run():
 | frame `SF` daily 02:30 (job group `JG`) | `nightly_schedule_1`: `30 2 * * *`, UTC | time zone assumed UTC: confirm with the user |
 | precondition `BIZ` on step `load` | none | not enforced until the window's hours are known |
 | wait event `Start_ISU_Processing` | dependency on `rmj_event/start_isu_processing` + rule `all_of_updated_since_last_run` | the raiser must report the asset; one run per report |
+| `ARCHIVE`: frame 23:00 + wait event `LOAD_DONE` | rule `cron_and_all_deps_updated` | several raises before one run count as one |
 | file event on `/data/isu/inbox` | sensor `isu_read_bill_inbox` (stopped) starting job `isu_read_bill` | one run per stable file; RunMyJobs raised one event per file too *(inferred)* |
