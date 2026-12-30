@@ -425,7 +425,7 @@ def test_schedules_come_from_the_task_files(project):
     assert any("'Lost'" in n for n in project.proj.task_notes)
     # a pipeline no task file names keeps the placeholder
     assert "PLACEHOLDER" in _yaml(project.defs / "join/schedule/defs.yaml")["description"]
-    assert not [f for f in project.out.rglob("*") if f.is_file() and TOKEN in f.read_text(encoding="utf-8")]         # the token is copied nowhere
+    assert not [f for f in project.out.rglob("*") if f.is_file() and TOKEN.encode() in f.read_bytes()]         # the token is copied nowhere
 
 
 @needs_dagster
