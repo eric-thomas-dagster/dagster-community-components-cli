@@ -1,6 +1,6 @@
 # Reading a pipeline export
 
-Verified against six public Data Collector exports (schema version 6) and a Data Collector 6.4.1 trial export. Read the JSON with `python -c "import json; ..."` or `jq`; never execute anything from it.
+Verified against 221 public Data Collector exports (created 2015 to 2024) and a Data Collector 6.4.1 trial export. Read the JSON with `python -c "import json; ..."` or `jq`; never execute anything from it.
 
 ## Contents
 
@@ -14,7 +14,7 @@ Verified against six public Data Collector exports (schema version 6) and a Data
 
 ## The envelope
 
-A Data Collector export is one JSON object; the pipeline is under `pipelineConfig` (some exports put it at the top level). A Control Hub export is a `.zip` of such files (with or without library definitions; both read the same). The Python SDK's `export_pipelines()` gives the same shape.
+A Data Collector export is one JSON object; the pipeline is under `pipelineConfig` (older exports, and the `pipeline.json` files from an engine's data folder, put it at the top level; there the title can be missing: use `info.title`, then `info.name`). A folder copied from an engine also holds `info.json`, `uiinfo.json` and `offset.json`: only `pipeline.json` is the pipeline. A Control Hub export is a `.zip` of such files (with or without library definitions; both read the same). The Python SDK's `export_pipelines()` gives the same shape.
 
 | Key | Meaning |
 |---|---|
@@ -46,6 +46,7 @@ From `pipelineConfig.configuration[]`:
 | `constants` | Runtime parameters: `[{key, value}]` |
 | `badRecordsHandling` | The error destination's stage class (`...ToErrorNullDTarget::1` = Discard; `...ToErrorKafkaDTarget`, `...ToErrorSdcRpcDTarget`, a file or Elasticsearch error target, ...). Only a non-Discard one is a stage to port |
 | `errorRecordPolicy` | `ORIGINAL_RECORD` or `STAGE_RECORD`: which form of the record reaches the error destination |
+| `statsAggregatorStage` | Where a cluster or Control Hub job sends its metrics; not behaviour |
 | `startEventStage`, `stopEventStage` | Stage classes run at pipeline start and stop (Null = none); a real one is a step to account for (`start_event`, `stop_event`) |
 | `shouldRetry`, `retryAttempts` | Retry Pipeline on Error; `-1` means forever |
 | `memoryLimit`, `rateLimit`, `maxRunners` | Engine tuning; not behaviour |
@@ -70,7 +71,7 @@ Data Collector 6.x moved many properties. Read both forms; the first that exists
 
 ## Secrets and parameters
 
-A name is credential-looking when it matches (case-insensitive) `passw|pwd|secret|token|apikey|api_key|accesskey|privatekey|credential|keystore|passphrase|sas|connectionstring|(^|[_.])key$`.
+A name is credential-looking when it matches the `SECRET` expression in [the listing script](#a-quick-listing) (`passw`, `pwd`, `pw`, `secret`, `token`, `user`, `con_string`, `key` at the end, ...). A name is not enough: **a parameter is also secret when any stage's password, user or connection-string setting refers to it**, whatever it is called.
 
 - **Runtime parameters** (`constants`): a credential-looking key is a secret. Never copy its value, even when it looks like a placeholder (`mysql_userpwd_value`): customer exports hold real passwords there.
 - **Stage properties**: a credential-looking property whose value is a literal (not `${...}`) is a secret literal. Never copy it.
@@ -100,27 +101,51 @@ Deriving a SQLAlchemy URL from a JDBC URL works for `jdbc:mysql:` and `jdbc:mari
 
 ## A quick listing
 
-To start a spec, list stages, lanes and the non-empty configuration:
+To start a spec, list stages, lanes and settings. Settings that are off or empty are named too, because an absent or false one often matters (`isIncrementalMode`, `resetOffset`, `csvAllowExtraColumns`); the other data formats' defaults are left out:
 
 ```bash
 python - "<export>.json" <<'EOF'
 import json, re, sys
-SECRET = re.compile(r"(passw|pwd|secret|token|apikey|api_key|accesskey|privatekey|credential|keystore|passphrase|sas|connectionstring|(^|[_.])key$)", re.I)
+SECRET = re.compile(r"passw|pwd|secret|token|api_?key|accesskey|privatekey|credential|keystore|passphrase|sas|authorization|conn?(ection)?_?str|(^|[_.])(pw|key|user|username)([_.]|$)", re.I)
+PLAIN = re.compile(r"(type|algorithm|path|file)$", re.I)
+INLINE = re.compile(r"(://)[^/@\s\"]+@|((?:password|pwd|user|username)=)[^&;\s\"]+", re.I)
+FORMATS = {"DELIMITED": "csv", "JSON": "json", "TEXT": "text", "SDC_JSON": "sdc", "XML": "xml", "LOG": "log", "AVRO": "avro", "PROTOBUF": "protobuf", "DATAGRAM": "datagram", "NETFLOW": "netflow", "EXCEL": "excel", "WHOLE_FILE": "wholeFile", "BINARY": "binary"}
 d = json.load(open(sys.argv[1], encoding="utf-8"))
 pc = d.get("pipelineConfig", d)
-conf = {c["name"]: c["value"] for c in pc["configuration"]}
-print(pc["title"], pc.get("pipelineId"), conf.get("executionMode"), "retry:", conf.get("shouldRetry"), conf.get("retryAttempts"))
-print("error:", conf.get("badRecordsHandling"), "| params:", [c["key"] for c in conf.get("constants") or []])
-for s in pc["stages"]:
-    print("---", s["instanceName"], s["stageName"].rsplit("_", 1)[-1], "in", s["inputLanes"], "out", s["outputLanes"], "events", s["eventLanes"])
-    for c in s["configuration"] + [c for sv in s.get("services", []) for c in sv.get("configuration", [])]:
-        v = c["value"]
-        if v in (None, "", [], False):
+conf = {c["name"]: c.get("value") for c in pc["configuration"]}
+info = pc.get("info") or {}
+def secret(name):
+    return bool(SECRET.search(name)) and not PLAIN.search(name)
+def settings(s):
+    return s["configuration"] + [c for sv in s.get("services") or [] for c in sv.get("configuration", [])]
+def clean(name, v):
+    if isinstance(v, str):
+        if secret(name) and v and not re.fullmatch(r"\s*\$\{[^}]*\}\s*", v):
+            return "<removed: secret>"
+        return INLINE.sub(lambda m: (m[1] or m[2]) + "<removed>" + ("@" if m[1] else ""), v)
+    if isinstance(v, dict):
+        return {k: clean("" if k == "key" else str(v.get("key")) if k == "value" and "key" in v else k, x) for k, x in v.items()}
+    return [clean(name, x) for x in v] if isinstance(v, list) else v
+stages = pc["stages"] + [s for s in [pc.get("errorStage")] if s]
+used = " ".join(c["value"] for s in stages for c in settings(s) if isinstance(c.get("value"), str) and secret(c["name"].rsplit(".", 1)[-1]) and "://" not in c["value"])
+print(pc.get("title") or info.get("title") or info.get("name"), pc.get("pipelineId") or info.get("pipelineId"), conf.get("executionMode"), "retry:", conf.get("shouldRetry"), conf.get("retryAttempts"))
+print("error:", conf.get("badRecordsHandling"), conf.get("errorRecordPolicy"))
+for c in conf.get("constants") or []:
+    print("param:", c["key"], "(secret)" if secret(c["key"]) or re.search(r"\b%s\b" % re.escape(c["key"]), used) else "")
+for s in stages:
+    print("---", s["instanceName"], s["stageName"].rsplit("_", 1)[-1], "in", s["inputLanes"], "out", s["outputLanes"], "events", s.get("eventLanes") or [])
+    chosen = {FORMATS.get(str(c.get("value"))) for c in settings(s) if c["name"].endswith("dataFormat")}
+    off = []
+    for c in settings(s):
+        last, v = c["name"].rsplit(".", 1)[-1], c.get("value")
+        if v is None or v == [] or (chosen - {None} and any(last.startswith(p) for p in set(FORMATS.values()) - chosen)):
             continue
-        if SECRET.search(c["name"].rsplit(".", 1)[-1]) and not re.fullmatch(r"\s*\$\{[^}]*\}\s*", str(v)):
-            v = "<removed: secret>"
-        print("   ", c["name"], "=", json.dumps(v)[:300])
+        if v is False or v == "":
+            off.append(c["name"] + ("" if v is False else '=""'))
+        else:
+            print("   ", c["name"], "=", json.dumps(clean(last, v), ensure_ascii=False))
+    print("    off or empty:", ", ".join(off))
 EOF
 ```
 
-It prints parameter keys, not values, and masks credential-looking stage properties (a `${...}` reference is shown, since it only names a parameter). Connection strings can still embed credentials: check them before quoting. Read the values of non-secret parameters yourself when you need them, and never print secret ones.
+It prints parameter keys, not values, marks a parameter as secret when a credential property refers to it, and masks credential-looking settings and credentials inside URLs (a `${...}` reference is shown, since it only names a parameter). A script or query can still hold one: look before you quote. Read the values of parameters that are not marked when you need them, and never print the others.
