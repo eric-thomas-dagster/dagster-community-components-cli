@@ -27,21 +27,23 @@ class ProcessDef:
     parameters: list[Param] = field(default_factory=list)
     queue: str = ""
     run_as: str = ""
-    max_starts: int = 1            # RunMyJobs "Maximum Starts"; retries = max_starts - 1
+    max_starts: int = 1            # how many times it may run in all, first run included; retries = max_starts - 1. A definition's RestartCount leaves the
+                                   # first run out (3 = four runs), so the extractor writes RestartCount + 1, and only when the export has a restart action
+    retry_delay_seconds: int | None = None   # the wait before a restart
     timeout_seconds: int | None = None
     time_zone: str = ""
     connection: str = ""           # logical DB connection name for SQL steps
     outputs: list[str] = field(default_factory=list)  # data the process produces (tables, files)
     extraction_notes: list[str] = field(default_factory=list)  # attributes seen by an extractor but not converted
     success_exit_codes: list[int] = field(default_factory=list)  # extra exit codes counted as success (RunMyJobs return-code mapping to Completed)
-    run_window: str = ""           # "HH:MM-HH:MM tz [day,day]": outside it the run is skipped, not failed (a RunMyJobs time window)
+    run_window: str = ""           # "HH:MM-HH:MM tz [day,day]": outside it the run is skipped (what a PRECONDITION does; a window set on a definition or queue makes the job wait)
     run_window_exclude_dates: list[str] = field(default_factory=list)   # ISO dates (YYYY-MM-DD) or a calendar rule (see is_calendar_rule) on which the window is closed; needs run_window
     run_window_only_on: list[str] = field(default_factory=list)   # the window opens only on dates matching one entry (ISO date or calendar rule); needs run_window
     run_window_holidays: list[str] = field(default_factory=list)  # ISO dates that are not business days (business_day / first_business_day / last_business_day skip them)
     run_window_holiday_calendar: str = ""                          # a holiday calendar by code ("US", "DE-BY", "NYSE"): the `holidays` package on the code location
     fail_on_output_pattern: str = ""                               # regex: a match in the output fails the step even on exit 0 (a RunMyJobs JobFileSearch that sets Error)
     wait_events: list[dict[str, Any]] = field(default_factory=list)   # [{"event", "clears", "auto_submit"}]: the definition waits for the event before it starts
-    raise_events: list[dict[str, Any]] = field(default_factory=list)  # hand-written [{"event", "on": "Completed"}]: the definition raises the event when it ends so
+    raise_events: list[dict[str, Any]] = field(default_factory=list)  # [{"event", "on": "Completed"}]: the definition raises the event when it ends so
     owners: list[str] = field(default_factory=list)   # hand-written asset owners ('team:x' or an email): not in a CAR export
     on_window_closed: str = ""     # hand-written: skip_downstream makes a closed run_window skip the steps after it (default continue, as in RunMyJobs)
     report_query: str = ""         # type report: the query of the RunMyJobs Report object it renders (from the export's Report object)
@@ -55,6 +57,10 @@ class Call:
     param_refs: dict[str, str] = field(default_factory=dict)      # parameter -> the CALLER's parameter it takes its value from
     wait_events: list[dict[str, Any]] = field(default_factory=list)   # [{"event": name, "clears": bool}]: the call waits for the event
     precondition: dict[str, Any] | None = None                    # {time_window, status (IsOpen/IsClosed), time_zone, expression}: the call runs only if it holds
+    output_refs: dict[str, dict[str, str]] = field(default_factory=dict)   # parameter -> {"process", "param"}: the Out parameter of an earlier call of this chain
+    ignore_status: bool = False    # IgnoreStatus: the step waits for the call, but its failure does not count
+    step_waits: bool = True        # StepWaitingOnJob: false = the next steps neither wait for the call nor count its status
+    start_time: str = ""           # scheduling parameter StartTime: "+HH:MM" after the chain's start, or "HH:MM" (not before that time of day)
 
 
 @dataclass
@@ -81,7 +87,7 @@ class Chain:
     run_window_holidays: list[str] = field(default_factory=list)
     run_window_holiday_calendar: str = ""
     wait_events: list[dict[str, Any]] = field(default_factory=list)   # [{"event", "clears", "auto_submit"}]: the chain waits for the event before it starts
-    raise_events: list[dict[str, Any]] = field(default_factory=list)  # hand-written [{"event", "on": "Completed"}]: the chain raises the event when it ends so
+    raise_events: list[dict[str, Any]] = field(default_factory=list)  # [{"event", "on": "Completed"}]: the chain raises the event when it ends so
     owners: list[str] = field(default_factory=list)   # hand-written owners of the chain's assets ('team:x' or an email); a process's own owners win
     on_window_closed: str = ""      # hand-written: skip_downstream makes a closed run_window skip the pipelines after it (default continue)
     # Hand-written, opt-in: run-date partitions for the chain's assets, {"type": daily|hourly|weekly|monthly, "start": "2024-01-01",

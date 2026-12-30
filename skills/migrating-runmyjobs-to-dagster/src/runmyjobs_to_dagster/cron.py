@@ -110,12 +110,35 @@ def element_to_cron(el: dict[str, Any], holidays: bool = False) -> tuple[str | N
             if window.get("days"):
                 days = _dow(window["days"])
             notes.append(f"time window {window['start']}-{window['end']} mapped to hour range {hours} (hour granularity)")
+        at_h, at_m = _hm(el["start"]) if el.get("start") else (None, None)      # RunMyJobs counts from the element's start time, not from the clock
         if unit == "minutes":
-            if 60 % every != 0:
-                notes.append(f"every {every} minutes does not divide an hour evenly; cron resets each hour")
-            return f"*/{every} {hours} * * {days}", notes
+            if every >= 60 and every % 60 == 0:
+                unit, every = "hours", every // 60
+            else:
+                if every > 60:
+                    notes.append(f"every {every} minutes cannot be written as one cron")
+                    return None, notes
+                if 60 % every != 0:
+                    notes.append(f"every {every} minutes does not divide an hour evenly; cron resets each hour")
+                first = (at_m or 0) % every
+                return (f"{first}-59/{every}" if first else f"*/{every}") + f" {hours} * * {days}", notes
         if unit == "hours":
-            return f"0 {'*/' + str(every) if hours == '*' else hours} * * {days}", notes
+            if every > 24 or (every == 24 and not el.get("start")):
+                notes.append(f"every {every} hours cannot be written as one cron")
+                return None, notes
+            if 24 % every != 0:
+                notes.append(f"every {every} hours does not divide a day evenly; cron resets each day")
+            if hours == "*":
+                first = (at_h or 0) % every
+                hrs = "*" if every == 1 else f"*/{every}" if not first else f"{first}-23/{every}"
+            else:                                    # counted from the start time, else from the moment the window opens
+                lo, hi = (int(x) for x in hours.split("-"))
+                first = lo + (((at_h if at_h is not None else lo) - lo) % every)
+                if first > hi:
+                    notes.append("no start falls inside the window")
+                    return None, notes
+                hrs = f"{first}-{hi}" + (f"/{every}" if every > 1 else "") if first != hi else str(first)
+            return f"{at_m or 0} {hrs} * * {days}", notes
         raise ValueError(f"unknown interval unit {unit!r}")
 
     if kind == "daily":

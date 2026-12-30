@@ -81,18 +81,37 @@ def _process(root, source: str) -> ProcessDef:
     run_as = _text(script, "RunAsUser") if script is not None else ""
 
     notes: list[str] = []
+    restart: dict = {}
     # Attributes that change behavior but have no converter mapping yet.
     codes: list[int] = []
     for tag, label in (("TimeWindow", "time window"), ("Resource", "resource lock"),
                        ("RestartCount", "restart count"), ("ReturncodeMapToCompleted", "return-code mapping"),
                        ("JobTimeZone", "time zone")):
-        value = _text(root, tag)
+        value = _text(root, tag) or _path_name(root, tag)       # TimeWindow, Resource and JobTimeZone are references: the name is in the path
         if value:
             if tag == "ReturncodeMapToCompleted":
                 parsed = parse_return_codes(value)
                 if parsed is not None:
                     codes = parsed
                     continue
+            if tag == "TimeWindow":
+                notes.append(f"time window {value!r} is set on the definition but not converted: RunMyJobs makes the job WAIT until the window opens (it does "
+                             "not skip it, so run_window is the wrong form): move the schedule to the opening time, or put a wait_until_asset time_of_day in front")
+                continue
+            if tag == "RestartCount" and (_int(root, tag) or 0) > 0:
+                acts = [h for h in root.findall("FinalStatusHandler") if _text(h, "Action").lower() in ("restart", "restartnoresubmit")
+                        and _text(h, "Status").lower() in ("error", "e")]
+                if acts:
+                    starts = int(value) + 1                     # on a definition the count leaves the first run out
+                    delay = _int(acts[0], "RestartDelayAmount")
+                    restart = {"max_starts": starts, "retry_delay_seconds": 15 if delay is None else
+                               delay * _UNIT_SECONDS.get(_UNITS.get(_text(acts[0], "RestartDelayUnits").lower(), "seconds"), 1)}
+                    notes.append(f"restarts on Error: RestartCount {value} on a definition leaves the first run out, so up to {starts} runs "
+                                 "(field names from Redwood's data model, not from a real export)")
+                else:
+                    notes.append(f"restart count {value!r} with no restart action in the export: it is only a limit, so nothing is retried; check the "
+                                 "definition's Restart Behavior in RunMyJobs")
+                continue
             notes.append(f"{label} {value!r} is set but not converted")
     waits = [{"event": ev, "clears": _is_true(_text(w, "ClearsEvent")), "auto_submit": _text(w, "AutoSubmit") or "Never"}
              for w in root.findall("JobDefinitionWaitEvent") if (ev := _path_name(w, "EventDefinition"))]
@@ -100,6 +119,12 @@ def _process(root, source: str) -> ProcessDef:
         notes.append("held on submit; not converted")
     if _is_true(_text(root, "CriticalProcess")):
         notes.append("marked critical process; not converted")
+    raises = _raises(root)
+    for a in root.findall("JobDefinitionAction"):
+        if _text(a, "Enabled").lower() != "false" and _raw(a, "Source").strip():
+            notes.append(f"action {_text(a, 'Type') or _text(a, 'Name')!r} (RedwoodScript that runs around the job) is not converted: port it, or retire it")
+    for lk in root.findall("JobDefinitionJobLock"):
+        notes.append(f"lock {_path_name(lk, 'JobLock')!r} is held for the whole job; not converted: use a pool, or resource_gate when it counts more than 1")
     if root.find("JobChain") is not None or type_name.lower() in ("chain", "jobchain"):
         ptype = "chain"
         pass            # steps and calls are read by _chain
@@ -117,8 +142,14 @@ def _process(root, source: str) -> ProcessDef:
         parameters=[_param(p) for p in root.findall("JobDefinitionParameter")],
         queue=_path_name(root, "DefaultQueue"),
         run_as=run_as,
-        extraction_notes=notes + [f"source: {source}"], success_exit_codes=codes, fail_on_output_pattern=fail_pattern, wait_events=waits,
+        extraction_notes=notes + [f"source: {source}"], success_exit_codes=codes, fail_on_output_pattern=fail_pattern, wait_events=waits, raise_events=raises, **restart,
     )
+
+
+def _raises(root) -> list[dict]:
+    """[{"event", "on"}] from the events a definition or chain raises (JobDefinitionRaiseEvent: field names from Redwood's data model)."""
+    return [{"event": ev, "on": _RAISE_STATUS.get((_text(r, "StatusToRaiseOn") or "Completed").lower(), _text(r, "StatusToRaiseOn"))}
+            for r in root.findall("JobDefinitionRaiseEvent") if (ev := _path_name(r, "EventDefinition"))]
 
 
 _OUTPUT_FILES = {"stdout.log", "stderr.log", "*.log", "*"}      # the job's own output: what fail_on_output_pattern searches
@@ -153,7 +184,9 @@ _UNITS = {"d": "days", "days": "days", "h": "hours", "hours": "hours", "m": "min
           "s": "seconds", "seconds": "seconds", "o": "months", "months": "months", "y": "years", "years": "years"}
 _RESTART = {"r": "restart_step", "reststep": "restart_step", "restartstep": "restart_step",
             "d": "restart_step", "restartstepdelayed": "restart_step"}
-_OTHER_ACTIONS = {"markcompleted": "mark_completed", "raiseerror": "raise_error", "gotostep": "goto_step"}   # seen in real exports
+_OTHER_ACTIONS = {"markcompleted": "mark_completed", "raiseerror": "raise_error", "gotostep": "goto_step",   # seen in real exports
+                  "continue": "continue", "requestrestart": "request_restart", "restartchain": "restart_chain"}   # from Redwood's documentation
+_RAISE_STATUS = {"c": "Completed", "completed": "Completed"}
 _UNIT_SECONDS = {"seconds": 1, "minutes": 60, "hours": 3600, "days": 86400}
 _STATUS = {"e": "Error", "error": "Error", "k": "Killed", "killed": "Killed", "a": "Canceled", "canceled": "Canceled"}
 
@@ -161,6 +194,11 @@ _STATUS = {"e": "Error", "error": "Error", "k": "Killed", "killed": "Killed", "a
 def _int(el, tag: str) -> int | None:
     t = _text(el, tag)
     return int(t) if t.lstrip("-").isdigit() else None
+
+
+def _attr_path(el, tag: str) -> str:
+    child = el.find(tag)
+    return "" if child is None else child.get("path", "")
 
 
 def _ref(el, tag: str) -> str:
@@ -188,6 +226,10 @@ def _chain(root, source: str, model: Model) -> tuple[Chain, list[str]]:
     chain.parameters = [_param(p) for p in root.findall("JobDefinitionParameter") if _text(p, "Direction").lower() != "out"]
     if root.find("JobFileSearch") is not None:
         notes.append("output file search (JobFileSearch) is set on the chain but not converted: it sets a job status when a pattern is found in the output")
+    if jc is not None and _is_true(_text(jc, "RequestRestartByDefault")):
+        notes.append("Easy Restart is on (RequestRestartByDefault): after a failure RunMyJobs waits for an operator to restart the step; here the run fails and a person "
+                     "re-executes it from the failure (not applied automatically: add a failure alert, since somebody must be told)")
+    seen: list[str] = []                                                # definitions called so far: where a reference parameter can come from
     steps = sorted(jc.findall("JobChainStep") if jc is not None else [], key=lambda s: _int(s, "SequenceNumber") or 0)
     for st in steps:
         calls = []
@@ -219,13 +261,30 @@ def _chain(root, source: str, model: Model) -> tuple[Chain, list[str]]:
             for p in c.findall("JobChainCallInReferenceParameter"):          # taken from a parameter of the chain that holds the call
                 local, src = _ref(p, "LocalJobDefinitionParameter"), _ref(p, "SourceJobDefinitionParameter")
                 if local and src:
-                    call.param_refs[local] = src
+                    owner = (["", ""] + _attr_path(p, "SourceJobDefinitionParameter").split("."))[-2]       # <partition>.<definition>.<parameter>
+                    if owner and owner != chain.name and owner in seen:         # an Out parameter of an earlier call, not a parameter of the chain
+                        call.output_refs[local] = {"process": owner, "param": src}
+                        if seen.count(owner) > 1:
+                            notes.append(f"call {label!r} takes {local!r} from an earlier call of {owner!r}, which the chain calls {seen.count(owner)} times: the last one is used; check it")
+                    else:
+                        call.param_refs[local] = src
             for w in c.findall("JobChainCallWaitEvent"):
                 ev = _ref(w, "EventDefinition")
                 if ev:
                     call.wait_events.append({"event": ev, "clears": _is_true(_text(w, "ClearsEvent"))})
             call.precondition = _precondition(c, "JobChainCallPrecondition")
+            call.ignore_status = _is_true(_text(c, "IgnoreStatus"))
+            call.step_waits = _text(c, "StepWaitingOnJob").lower() != "false"
+            for sp in c.findall("JobChainCallSchedulingParameter"):
+                what, value = _text(sp, "Name"), _text(sp, "Expression")
+                if not value:
+                    continue
+                if what == "StartTime" and re.fullmatch(r"\+?\d{1,2}:\d{2}(:\d{2})?", value):
+                    call.start_time = value
+                else:
+                    notes.append(f"call {label!r}: scheduling parameter {what} = {value!r} is not converted")
             calls.append(call)
+        seen.extend(c.process for c in calls)
         step = Step(name=_text(st, "Name") or f"step_{len(chain.steps) + 1}", calls=calls)
         step.precondition = _precondition(st, "JobChainStepPrecondition")
         for h in sorted(st.findall("JobChainStepStatusHandler"), key=lambda h: _int(h, "SequenceNumber") or 0):
@@ -234,7 +293,8 @@ def _chain(root, source: str, model: Model) -> tuple[Chain, list[str]]:
             status = _STATUS.get(_text(h, "Status").lower(), _text(h, "Status"))
             if action:
                 delay = (_int(st, "RestartDelayAmount") or 0) * _UNIT_SECONDS.get(_text(st, "RestartDelayUnits").lower(), 60)
-                step.status_handlers.append({"status": status, "action": action, "max": _int(st, "RestartCount") or 1,
+                count = _int(st, "RestartCount")            # on a step the count includes the first run: 3 = two restarts
+                step.status_handlers.append({"status": status, "action": action, "max": None if count is None else max(count - 1, 0),
                                              **({"delay_seconds": delay} if delay else {})})
             else:
                 d = {"status": status, "action": _OTHER_ACTIONS.get(raw.lower(), raw.lower())}
@@ -260,7 +320,7 @@ def _frame_elements(frame) -> list[dict]:
         if unit == "days" and every == 1 and at:
             d = {"kind": "daily", "at": at}
         elif unit in ("minutes", "hours"):
-            d = {"kind": "interval", "every": every, "unit": unit}
+            d = {"kind": "interval", "every": every, "unit": unit, **({"start": at} if at else {})}
         else:
             d = {"kind": "unsupported", "raw": f"unit={unit} every={every} start={at}"}
         if tw:
@@ -285,8 +345,11 @@ def load_car(path: str | Path) -> tuple[Model, list[str]]:
             proc = _process(root, name)
             if proc.type == "chain":
                 chain, _n = _chain(root, name, model)
-                chain.notes += [n for n in proc.extraction_notes if not n.startswith("source: ")]      # TimeWindow, restart count, return codes on the chain itself
-                chain.wait_events = proc.wait_events
+                chain.notes += [n for n in proc.extraction_notes if not n.startswith(("source: ", "restarts on Error"))]      # TimeWindow, restart count, return codes on the chain itself
+                chain.wait_events, chain.raise_events = proc.wait_events, proc.raise_events
+                if proc.max_starts > 1:
+                    chain.notes.append(f"the whole chain restarts on Error, up to {proc.max_starts} runs: not converted; put a retry on the job (tag dagster/max_retries: "
+                                       f"{proc.max_starts - 1}, with run retries enabled on the instance)")
                 model.chains[chain.name] = chain
                 continue
             key = proc.name if proc.name not in model.processes else f"{_path_name(root, 'Partition') or 'X'}.{proc.name}"
@@ -308,7 +371,8 @@ def load_car(path: str | Path) -> tuple[Model, list[str]]:
             model.queues[qn] = Queue(name=qn, max_concurrency=size or None)
             unverified["Queue"] += 1
         elif root.tag == "SubmitFrame":
-            frames[_text(root, "Name")] = (_frame_elements(root), _ref(root, "EndDateTimeZone"), _text(root, "EndDate"))
+            zone = next((z for x in root.iter("SubmitFrameElement") if (z := _ref(x, "StartTimeZone"))), "") or _ref(root, "EndDateTimeZone")
+            frames[_text(root, "Name")] = (_frame_elements(root), zone, _text(root, "EndDate"))
             unverified["SubmitFrame"] += 1
         elif root.tag == "JobGroup":
             groups.append((_ref(root, "JobDefinition"), _ref(root, "SubmitFrame"), _text(root, "Name")))
@@ -325,7 +389,7 @@ def load_car(path: str | Path) -> tuple[Model, list[str]]:
     for target, frame, gname in groups:
         if frame in frames and target:
             els, tz, end = frames[frame]
-            model.schedules.append(Schedule(name=gname or frame, target=target, elements=els, end=end))
+            model.schedules.append(Schedule(name=gname or frame, target=target, elements=els, end=end, time_zone=tz))
             bound.add(frame)
     for jd, query in reports.items():
         if jd in model.processes:

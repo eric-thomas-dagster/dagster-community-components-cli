@@ -46,10 +46,10 @@ uv run runmyjobs-to-dagster equivalence rewrite/<unit>.spec.json --converter-pro
 | Chain, steps and calls | Assets with `deps` between steps (calls in a step are parallel) and one job per chain |
 | Time window / calendar (hand-written in the model) | `run_window` plus `run_window_exclude_dates` on the component (skip, not fail; `on_window_closed: continue` (0.10.230) lets the steps after a closed window run, as in RunMyJobs); `month_end`, `month_start`, `first_business_day`, `last_business_day`, `weekend` as named rules (0.10.210); `run_window_only_on` for month-end and last-workday preconditions and `run_window_holidays` / `run_window_holiday_calendar` for holidays (0.10.227) |
 | Object types the extractor does not read (TimeWindow, AlertSource, Library, ...) | a pending `unparsed_object` unit in the manifest (never dropped silently) |
-| Submit frame | `CronScheduleComponent` per element, with time zone, `end_date` and, for a last day or first/last business day of the month, `calendar_condition` (python output: `ScheduleDefinition`, or the component on the generated job when there is an end date or a calendar condition) |
+| Submit frame | `CronScheduleComponent` per element, with time zone, `end_date` and, for a last day or first/last business day of the month, `calendar_condition` (python output: the same component on the generated job); a start that falls during a run is skipped |
 | Queue | Pool on each asset |
 | Chain parameter with no value in the export | python output: run config field on the asset (blank keeps the default); components output: noted only |
-| Maximum Starts and restart handlers | `RetryPolicy` |
+| Restart counts and restart handlers | `RetryPolicy` with the export's delay |
 | Nested chain call | Loud stub in its place (order kept) |
 | Precondition on a built-in weekly window (`System_Week_*`) | `run_window` on the call (both outputs) |
 | Other preconditions (month windows, custom windows, expressions), other status handlers | Flagged in `MIGRATION.md` as caveats |

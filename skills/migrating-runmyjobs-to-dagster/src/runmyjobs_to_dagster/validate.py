@@ -102,7 +102,7 @@ for spec in defs.resolve_all_asset_specs():
     key = spec.key
     if not defs.get_assets_def(key).is_executable:      # an external asset (a RunMyJobs event): reported, never run
         continue
-    run_config = {"ops": {key.to_python_identifier(): {"config": {"body": body_cfg["/".join(key.path)]}}}} if "/".join(key.path) in body_cfg else None
+    run_config = {"ops": {key.to_python_identifier(): {"config": body_cfg["/".join(key.path)]}}} if "/".join(key.path) in body_cfg else None
     r = job.execute_in_process(asset_selection=[key], raise_on_error=False, run_config=run_config)
     err = ""
     if not r.success:
@@ -166,8 +166,12 @@ def execute(project: Path) -> ExecResult:
     mail_env = {m: ("dry run" if k.startswith("subject") else "dry-run@example.invalid")
                 for _, d in docs for k, m in re.findall(r"\b((?:to|cc|bcc|subject)_env_var):\s*\"?([A-Z][A-Z0-9_]+)", d)}
     # A mail asset whose body is supplied at run time (no `body` or `html_body` in its YAML, registry 0.10.207) gets one through run config for the dry run.
-    bodies = {m.group(1).strip().strip('"'): "dry run" for _, d in docs if "EmailSendAssetComponent" in d and not re.search(r"\n\s+(body|html_body):", d)
+    bodies = {m.group(1).strip().strip('"'): {"body": "dry run"} for _, d in docs if "EmailSendAssetComponent" in d and not re.search(r"\n\s+(body|html_body):", d)
               for m in [re.search(r"\basset_key:\s*(\S+)", d)] if m}
+    # A step whose parameters are given when the run starts (env_from_config) gets a placeholder for each.
+    for _, d in docs:
+        if (c := re.search(r"\n  env_from_config: (\{.*\})", d)) and (n := re.search(r"\n  asset_name: (\S+)", d)):
+            bodies[json.loads(n.group(1))] = {k: "dry run" for k in json.loads(c.group(1))}
     # The dbt Cloud resource's account id is an integer read at load (the token is read lazily since 0.10.209, and nothing is sent in a dry run), so give the account id a placeholder.
     dbt_env = {"DBT_CLOUD_ACCOUNT_ID": "1"} if any("DbtCloudResourceComponent" in d for _, d in docs) else {}
     # A generated SQL step's database is a resource whose URL is a dg.EnvVar, resolved when the run starts: give it a placeholder (a dry run never connects).

@@ -69,7 +69,7 @@ def test_owners_and_code_versions_land_on_the_assets(tmp_path, output):
     out = _run(proj, "s = {'/'.join(x.key.path): x for x in defs.resolve_all_asset_specs()}\n"
                      "print('OUT', s['ops__flaky'].owners, s['ops__report'].owners, len(s['ops__flaky'].code_version or ''),"
                      " s['ops__flaky'].code_version != s['ops__report'].code_version)\n")
-    assert out == ["['team:finance'] ['ops@example.com'] 12 True"]              # a process's own owners win over its chain's
+    assert out == ["['team:finance'] ['ops@example.com'] 13 True"]              # a process's own owners win over its chain's
 
 
 def test_the_code_version_changes_with_the_command():
@@ -80,6 +80,8 @@ def test_the_code_version_changes_with_the_command():
         doc = next(d for d in _docs(r, "ShellCommandAssetComponent") if d["attributes"]["asset_name"] == "ops__report")
         return doc["post_processing"]["assets"][0]["attributes"]["code_version"]
     assert version("echo done") == version("echo done") != version("echo changed")
+    # never number-like: Dagster reads YAML text such as 786217057122 or 78621705e122 as a number, and the asset then does not load
+    assert all(version(f"echo {i}")[0].isalpha() for i in range(60))
 
 
 def test_owners_must_be_a_team_or_an_email(tmp_path):

@@ -53,12 +53,14 @@ def _run_in_project(project, script, env=None, now=None):
                 "def _t():\n    f = sys._getframe(1)\n    return _fake if f.f_globals.get('__name__', '').startswith('dagster_community_components.') else _real()\n"
                 "time.time = _t\n")
     pre += ("from pathlib import Path\nimport dagster as dg\n"
+            # the catalogue of component types Dagster builds for its UI: 20 s per load, no part of the definitions
+            "import dagster.components.core.load_defs as _ld\n_ld.get_library_json_enriched_defs = lambda tree: dg.Definitions(component_tree=tree)\n"
             "pkg = next(p for p in Path('src').iterdir() if (p / 'defs').is_dir())\n"
             "defs = dg.load_from_defs_folder(path_within_project=pkg)\njob = defs.get_implicit_global_asset_job_def()\n")
     e = {k: v for k, v in os.environ.items() if k != "RMJ_DRY_RUN"}
     e.update(env or {})
     r = subprocess.run([sys.executable, "-c", pre + script], cwd=project, capture_output=True, text=True, env=e, encoding="utf-8")
-    assert r.returncode == 0, r.stderr[-2500:]
+    assert r.returncode == 0, r.stderr[:3000] + r.stderr[-2500:]
     return [ln[4:] for ln in r.stdout.splitlines() if ln.startswith("OUT ")]
 
 
