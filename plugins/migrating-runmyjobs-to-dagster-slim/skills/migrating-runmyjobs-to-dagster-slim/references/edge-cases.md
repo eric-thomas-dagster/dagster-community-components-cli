@@ -31,7 +31,7 @@ The full edition of this skill converts with a script. These are the rules that 
 | Nested chain call whose child parameters the caller sets only at submit | Inline the child, and list each child parameter with no value: `parameters: not preserved: <P> is supplied when the chain is submitted`. Ask the user for the value, or make it run config (Python) or a stub. |
 | Called definition not in the export (not `System_*` / `SAP_*`) | Loud stub `RMJ-CAVEAT: definition <X> is not in this export: export it too`. Keep its place in the graph. |
 | Mandatory In parameter with no value (no call value, no default) | Do not pass an empty string silently: ask, or stub. RunMyJobs would refuse to submit it. |
-| Chain parameter that the person submitting the chain fills in | A value per run: run config on a Python asset, or `{partition_key}` when it is the run date. A fixed default goes in `env_vars`. |
+| Chain parameter that the person submitting the chain fills in | A value per run: `env_from_config` on a shell call, run config on a Python asset, or `{partition_key}` when it is the run date. A fixed default goes in `env_vars`. |
 | A call whose own parameter is set by an expression in the chain | Port the expression ([mapping.md](mapping.md#parameters)) or stub it. The full converter passes it as an empty string and flags the unit; never pass the expression text. |
 
 **When a linear chain cannot be one `task_chain_asset`.** Keep one asset per call when any step: runs calls in parallel; calls another chain; calls a definition missing from the export; waits for an event or takes a parameter from the chain or another call; has a precondition you cannot enforce; is a stub, a dbt Cloud job or a bridged call; sends mail whose recipient, subject or body is set at run time; is an SAP BW process chain (the task chain's `sap_job` step starts background jobs only); or has a run window the other steps do not share. The task chain component names its asset with `asset_key` (not `asset_name`), and its `sql` steps take `connection_env_var` or `resource_key`.
@@ -70,11 +70,12 @@ Some definitions are recognised from their name or command text. The match is a 
 - A loop over SAP jobs: `sap_job_trigger_asset` takes `partition_rows` like the shell component.
 - Copying a template job before starting it: `copy_job: true`, `copy_target_job_name`, `job_count` on `sap_job_trigger_asset`. No export has shown the RunMyJobs copy-job definition: mark it *inferred*.
 - One `sap_rfc_resource` per SAP system. A load-balanced system uses `mshost`, `sysid` and `group` instead of `ashost` / `sysnr`. A placeholder value loads and fails at run time: never ship one without saying so.
+- Connection details that come later: `ashost: "{{ env.SAP_PRD_ASHOST or 'set-SAP_PRD_ASHOST' }}"`, and the same for an SMTP host. A resource with an empty host stops the **whole project** from loading, and `env('X', 'default')` does not help when the variable is set but empty.
 - Needs `pyrfc` and the SAP NW RFC SDK on the code location. Nobody has run it against a live SAP system for this skill: test with `dry_run`, and ask for an SAP test connection before cutover.
 
 ## System_Sleep
 
-- A literal `Milliseconds` above 0: `wait_until_asset` with `condition: delay` (the component rejects a delay of 0: a 0 ms sleep is a no-op call, no asset). The delay counts from the step's start; a dry run returns at once.
+- A literal `MilliSeconds` above 0: `wait_until_asset` with `condition: delay` (the component rejects a delay of 0: a 0 ms sleep is a no-op call, no asset). The delay counts from the run's `logical_date` tag when the run has one (`cron_schedule` `add_logical_date_tag: true`), else from the step's start. A sleep must count from the step: when the same chain needs that tag for a `+HH:mm` start time, make the sleep a `shell_command_asset` (`sleep <seconds>`). A dry run returns at once.
 - A sleep that marks completed on error, or sits inside a `task_chain_asset`: a `sleep` command step instead.
 - Sleeps used as timer padding ("wait 5 minutes for the file") are usually better as a dependency or a sensor: say so in the report, keep the sleep unless the user agrees.
 
@@ -89,7 +90,7 @@ Some definitions are recognised from their name or command text. The match is a 
 
 ## Preconditions, windows and time zones
 
-- **Everything that applies is combined.** A call can be limited by its definition's own time window, its step's precondition and its own precondition, and RunMyJobs requires all of them. Write the intersection in one `run_window` (the days all of them are open, with any month rule in `run_window_only_on`). When one field cannot hold it (two different hour ranges, windows never open on the same day, two `only_on` rules that must both hold, because `run_window_only_on` opens on any one entry), split the asset or declare `time windows / preconditions: not preserved: <why>`.
+- **Everything that applies is combined.** A call can be limited by its step's precondition and its own precondition, and RunMyJobs requires both (its definition's own window makes it wait instead: [runtime-rules.md](runtime-rules.md#time-windows)). Write the intersection in one `run_window` (the days all of them are open, with any month rule in `run_window_only_on`). When one field cannot hold it (two different hour ranges, windows never open on the same day, two `only_on` rules that must both hold, because `run_window_only_on` opens on any one entry), split the asset or declare `time windows / preconditions: not preserved: <why>`.
 - **A month rule and weekday days together**: the weekdays stay in `run_window`, the month rule goes in `run_window_only_on` (IsOpen) or `run_window_exclude_dates` (IsClosed).
 - **Precondition status** other than `IsOpen` or `IsClosed` (for example `None` with an expression): only the expression applies; port or stub it.
 - **Time zones** must be IANA names the code location knows. A name the component cannot resolve can fall back to UTC without a word, so check every zone (`python -c "import zoneinfo; zoneinfo.ZoneInfo('<tz>')"`). `CET`/`MET` become `Europe/Brussels`, `EET` `Europe/Athens`, `WET` `Europe/Lisbon`.
@@ -97,6 +98,7 @@ Some definitions are recognised from their name or command text. The match is a 
 
 ## Events and file events
 
+- **An event raised by a definition that only some units run**: raise events belong to the called definition, so every chain that calls it raises the event.
 - **A chain with a wait event and a submit frame**: the schedule's job holds only the assets before the wait; the assets from the wait on run by the automation rule. Say so: a scheduled run no longer covers the whole chain.
 - **`ClearsEvent` false** (RunMyJobs leaves the event raised, so later runs also pass): in Dagster each run needs a new report of the event asset. Declare it.
 - **An event raised on a status other than Completed**, or by nothing in the export: it stays the external asset `rmj_event/<event>`; whoever raised it reports a materialization (`POST /report_asset_materialization/rmj_event/<event>` on the webserver, or GraphQL `reportRunlessAssetEvents`).

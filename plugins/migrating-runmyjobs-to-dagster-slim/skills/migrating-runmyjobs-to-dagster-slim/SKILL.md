@@ -23,7 +23,7 @@ This is the slim edition of the RunMyJobs migration skill from Eric's component 
 ## Companion skills and tools
 
 - **`dagster-expert` (load it).** The authority for Dagster APIs. It ships in Dagster's `dagster` plugin (`/plugin install dagster@dagster`, from github.com/dagster-io/skills). Check every Dagster name and signature with it, `dg --help`, `dg list components --json` or the installed source. Never write a Dagster API from memory.
-- **Create the project with the CLI**, never by hand: `uvx create-dagster project <name> --uv-sync`, then `uv add dagster-community-components` (0.10.290 or later) and `dg scaffold defs ...` for new definitions.
+- **Create the project with the CLI**, never by hand: `uvx create-dagster project <name> --uv-sync`, then `uv add dagster-community-components` (0.10.322 or later) and `dg scaffold defs ...` for new definitions.
 - **Components first.** Almost every RunMyJobs call maps to a component in Eric's component library ([references/mapping.md](references/mapping.md)). If the `dagster-component` CLI is installed, run `dagster-component info <id>` and `schema <id> --format json` before writing a `defs.yaml`; otherwise read the field list with `dg list components --json` or the component's README. Never invent a component id or field.
 
 ## Hard rules
@@ -170,6 +170,7 @@ attributes:
   cron_expression: "30 2 * * *"
   execution_timezone: America/Chicago
   asset_keys: [nightly_load__extract, nightly_load__load]
+  if_running: skip   # RunMyJobs skips a start that falls during the last run
   default_status: STOPPED
 ```
 
@@ -197,11 +198,11 @@ Every key named must exist in the loaded definitions.
 | `shell_command_asset` | Runs on the Dagster code location as its user, not on the process server as `RunAsUser` | Set `run_as_user` (sudo, POSIX) when the user must match, or `ssh_asset` for a remote host; otherwise declare `run as user: not preserved` |
 | `shell_command_asset` `run_window` | A closed window skips the asset and, by default, everything after it (`on_window_closed: skip_downstream`); RunMyJobs skips a call whose precondition is false and the chain continues | Set `on_window_closed: continue` for RunMyJobs' behaviour |
 | `continue_on_failure` | The asset materializes with `failed: true` metadata; no Dagster failure is shown | Add `failure_check: warn` so the tolerated failure shows as a WARN asset check (RunMyJobs' "mark completed" handler) |
-| `retry_policy_max_retries` | Retries the one asset; RunMyJobs `RestartStep` reruns every call in the step | Put the retry on every call of that step; declare `status handlers: preserved (per call)` |
+| `retry_policy_max_retries` | Retries the one asset; RunMyJobs `RestartStep` reruns every call in the step, and its count includes the first run | n - 1 retries on every call of that step; declare `status handlers: preserved (per call)` |
 | `wait_until_asset` | Holds a run slot while it waits | Fine for waits inside a scheduled run; for "start the chain when the file arrives", use `filesystem_monitor` (a sensor) |
 | `sap_job_trigger_asset` | Needs `pyrfc` and the SAP NW RFC SDK on the code location; not verified against every SAP release | Declare it; test with `dry_run` |
 | `email_send_asset` | Attachments (job output files) are not sent unless listed in `attachment_paths` | Declare `mail: preserved without attachments` when they are dropped |
-| `cron_schedule` | Each tick is one run (`if_running: allow`, the default), so a long chain can overlap the next tick | Ask what RunMyJobs did on overlap; `if_running: skip` skips a tick while a run is in progress, `queue` queues it (needs a run-queue tag limit in `dagster.yaml`) |
+| `cron_schedule` | Each tick is one run even while the last one is going (`if_running: allow`, the default); RunMyJobs skips such a start | Set `if_running: skip` |
 | `wait_until_asset` `condition: delay` | Counts from the step's start; rejects a delay of 0 | A 0 ms `System_Sleep` is a no-op call, no asset |
 | `task_chain_asset` `email` step | Sends from `SMTP_USER` on port 587, no run-time recipient or body | A caller-supplied recipient keeps the call its own `email_send_asset` ([references/edge-cases.md](references/edge-cases.md#mail)) |
 | `runmyjobs_integration` (bridge) | Status path not confirmed against a tenant; expression parameters are not sent | `status_path` from the tenant's Swagger page; declare the defaults RunMyJobs then uses |
@@ -219,13 +220,13 @@ Every key named must exist in the loaded definitions.
 
 ### 7. Check (acceptance)
 
-**Write down what RunMyJobs does before testing.** Add an *expected behaviour* table to the spec, derived from the XML and RunMyJobs' rules (steps run in order, calls in a step in parallel, a failing call stops the chain unless a handler says otherwise, preconditions skip a call):
+**Write down what RunMyJobs does before testing.** Add an *expected behaviour* table to the spec, derived from the XML and RunMyJobs' rules ([references/runtime-rules.md](references/runtime-rules.md)):
 
 | Call | Status (default run) | Status if `<call>` fails | Status when the window is closed |
 |---|---|---|---|
 | `extract` | Completed | Error (chain Error) | - |
-| `load` | Completed | not started | - |
-| `report` | Completed | not started | Skipped (chain continues) |
+| `load` | Completed | Skipped | - |
+| `report` | Completed | Skipped | Skipped (chain continues) |
 
 Mark each cell *read from XML* or *inferred*. The behavioural test asserts exactly this table: each asset materialized, failed or not run, with `RMJ_DRY_RUN=1` or a mocked command, plus one failure case per call that can fail. A cell the rewrite cannot meet is a decision-record line, not a test you loosen.
 
@@ -257,17 +258,21 @@ State the go/no-go outcome, every call's outcome, every equivalence row, the los
 ## Gotchas
 
 - **Schedules are often missing from exports.** A CAR export of definitions rarely carries the submit frames, time windows and job groups that start them. Ask; never guess a schedule. A unit with no known trigger gets no schedule and a finding.
-- **Parallel calls in one step.** Calls in one step run together; every call of the next step waits for all of them. Do not chain them in a line.
+- **Parallel calls in one step.** Calls in one step run together; every call of the next step waits for all of them (except a call with `StepWaitingOnJob` false). Do not chain them in a line.
 - **Preconditions skip, they do not fail.** A false precondition marks the call Skipped and the chain goes on: `on_window_closed: continue`.
-- **`Maximum Starts` / `RestartCount`.** `RestartCount` n means n retries after the first attempt; a step handler's restart count applies to each call in the step. The meaning of Maximum Starts (n starts, so n-1 retries) is unconfirmed: say so.
-- **Return codes.** `ReturncodeMapToCompleted` (`0,3-5`) becomes `success_exit_codes: [3, 4, 5]`. A `JobFileSearch` on `stdout.log` / `stderr.log` that sets status Error becomes `fail_on_output_pattern`.
-- **Expressions.** RunMyJobs expressions (`=Time.now()`, `=JobChainParameters.getInValueString(...)`, `${...}`) are evaluated by RunMyJobs before the script runs. Dagster does not evaluate them. Port the few common ones ([references/mapping.md](references/mapping.md#parameters)), stub the rest.
+- **`RestartCount` means two things.** On a step it includes the first run (n - 1 retries); on a definition it does not (n retries), and it does nothing without a restart action. See [references/runtime-rules.md](references/runtime-rules.md).
+- **Scheduled runs never overlap in RunMyJobs.** A start that falls during the last run is skipped: `if_running: skip` on every schedule from a submit frame.
+- **Two kinds of time window.** A precondition skips; a window on the definition or queue makes the job wait for it to open.
+- **`AutoSubmit` `Never` does not start anything.** The job waits for the event after something else submitted it.
+- **`j*` commands** (`jtool`, `jftp`, `jscp`) exist only where Redwood's agent runs.
+- **Return codes.** `ReturncodeMapToCompleted` (`0,3-5`) becomes `success_exit_codes: [3, 4, 5]`. A `JobFileSearch` on `stdout.log` / `stderr.log` that sets status Error becomes `fail_on_output_pattern`, which searches **both** streams: say so when the search named one.
+- **Expressions.** RunMyJobs expressions (`=Time.now()`, `=JobChainParameters.getInValueString(...)`) are evaluated by RunMyJobs before the script runs. Dagster does not evaluate them. A value is an expression when it starts with `=`; `${NAME}` inside a script is an ordinary shell variable and stays as it is, unless the script type substitutes it (ask when `NAME` is not a parameter or a variable the script sets). Port the few common ones ([references/mapping.md](references/mapping.md#parameters)), stub the rest.
 - **YAML coerces.** `env_vars` values must be strings: quote `"3"`, `"true"`, `"2026-01-01"`.
 - **Jinja at load.** Literal `{{` in a script must be wrapped in `{% raw %}...{% endraw %}` in `defs.yaml`.
-- **Several windows apply at once.** A definition's own window, its step's precondition and its call's precondition all apply: write their intersection, or split or declare when one `run_window` cannot hold it.
+- **Several windows apply at once.** A step's precondition and its call's precondition both apply: write their intersection, or split or declare when one `run_window` cannot hold it.
 - **Time zones fail quietly.** A zone the code location cannot resolve can fall back to UTC: check each one with `zoneinfo`.
 - **Wait events split a scheduled chain.** The schedule covers only the assets before the wait; the rest run by the automation rule. `ClearsEvent` false needs a new event report per run.
-- **Parameters the submitter fills in** (no default, set when a person or another system submits the chain) have no value in the export: ask, or make them run config or the partition key. Never pass an empty string silently.
+- **Parameters the submitter fills in** (no default, set when a person or another system submits the chain) have no value in the export: make them run config (`shell_command_asset` `env_from_config: {<NAME>: null}`) or the partition key. Never pass an empty string silently.
 - **Recursive chain calls** cannot be inlined: stub and defer.
 - More rules the full converter applies (SQLPLUS guard, mail and SAP fields, `System_Sleep`, status handler details, file events, partitions, objects with no reader): [references/edge-cases.md](references/edge-cases.md).
 
@@ -275,6 +280,7 @@ State the go/no-go outcome, every call's outcome, every equivalence row, the los
 
 - [references/mapping.md](references/mapping.md): RunMyJobs object, definition type, built-in, chain construct, handler, precondition, parameter and event to Dagster component and field, with MECH / JUDG / REDESIGN classes and component class names.
 - [references/car-export.md](references/car-export.md): reading a CAR export and job definition XML element by element, and the read-only calls for a live server.
+- [references/runtime-rules.md](references/runtime-rules.md): how RunMyJobs behaves: chain and step status, handlers, restarts, start times, submit frames, windows, events, queues. Read it before the expected behaviour table.
 - [references/scheduling.md](references/scheduling.md): submit frames to cron, time windows and calendars to `run_window` and `calendar_condition`, freshness.
 - [references/redwoodscript.md](references/redwoodscript.md): RedwoodScript patterns (submit and wait, locks, table loops, output parameters, job history, repository admin) and the RunMyJobs API call by call.
 - [references/examples.md](references/examples.md): three worked units with their `defs.yaml`, headers, decision records and tests.

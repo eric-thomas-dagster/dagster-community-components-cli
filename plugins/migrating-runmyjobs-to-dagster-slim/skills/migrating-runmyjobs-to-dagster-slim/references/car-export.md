@@ -40,12 +40,14 @@ Most elements in an export are empty (`<KeepAmount />`): skip them. Only the ele
 | `Script/RunAsUser` | OS user the script runs as | `run_as_user` or a declared loss |
 | `JobDefinitionParameter` (`Name`, `DataType`, `DefaultExpression`, `Direction` In/Out/InOut, `Nullable`, `Password`) | parameters | `env_vars`; [mapping.md](mapping.md#parameters) |
 | `DefaultQueue@path` | queue | `pool` |
-| `RestartCount` | retries | `retry_policy_max_retries` |
+| `FinalStatusHandler` (`Status`, `Action`, `RestartDelayAmount`, `RestartDelayUnits`; *from the data model*) with `RestartCount` as its limit | restarts of the definition | `retry_policy_max_retries`, only with a restart action: [runtime-rules.md](runtime-rules.md#restarts-on-a-definition) |
+| `JobDefinitionAction` (`Type`, `Source`, `Enabled`) | RedwoodScript that runs before or after the job | [mapping.md](mapping.md#process-definition-types) |
+| `JobDefinitionJobLock` (`JobLock@path`, `Behavior`, `RequiredCount`; *from the data model*) | a lock held for the whole job | `pool` or `resource_gate` |
 | `ReturncodeMapToCompleted` | extra success codes (`0,3-5`) | `success_exit_codes` |
 | `JobFileSearch` (`Filename`, `SearchPattern`, `WildCard`, `IgnoreCase`, `EntireLine`, `Reverse`, `BeginLine`, `EndLine`, `NewJobStatus`) | output search that changes the status (also found on a chain: then it applies to the calls' output) | `fail_on_output_pattern` when on `stdout.log` / `stderr.log` / `*` with status Error; see [edge-cases.md](edge-cases.md#status-handlers-and-output-searches) |
 | `JobDefinitionWaitEvent` (`EventDefinition@path`, `ClearsEvent`, `AutoSubmit`, `TimeWindow`) | waits for an event before starting | [mapping.md](mapping.md#events) |
-| `JobDefinitionRaiseEvent` *(unverified shape)* | raises an event on a status | [mapping.md](mapping.md#events) |
-| `TimeWindow@path`, `TimeWindowTimeZone`, `JobTimeZone` | the definition only runs inside a window | `run_window` |
+| `JobDefinitionRaiseEvent` (`EventDefinition@path`, `StatusToRaiseOn`, `RaiseComment`, `ErrorCode`) | raises an event on a status | [mapping.md](mapping.md#events) |
+| `TimeWindow@path`, `TimeWindowTimeZone`, `JobTimeZone` | the job waits until the window opens | [runtime-rules.md](runtime-rules.md#time-windows), not `run_window` |
 | `Resource`, `Priority`, `MaxPriority`, `Keep*`, `HoldOnSubmit`, `CriticalProcess`, `Overdue*` | scheduler housekeeping | dropped with a header line (say which were set) |
 
 A `Password` parameter's default, and any credential-looking assignment in `Script/Source` (`PASSWORD=...`, `-p...`, `user/pass@db`), is redacted in the spec: write `<redacted: env var RMJ_PARAM_<NAME>>`.
@@ -58,16 +60,17 @@ A `Password` parameter's default, and any credential-looking assignment in `Scri
 JobDefinition
   Name, Partition, JobDefinitionParameter*          chain parameters
   JobChain
-    RestartCount, RestartDelayAmount, RestartDelayUnits
+    RestartCount, RequestRestartByDefault, RestartDelayAmount, RestartDelayUnits
     JobChainStep*                                   in SequenceNumber order
       Name, SequenceNumber, RestartCount, RestartDelayAmount, RestartDelayUnits
       JobChainStepPrecondition                      TimeWindow@path, TimeWindowStatus, TimeZone@path, Expression
       JobChainStepStatusHandler*                    Status, Action, Message, ReturnCode, SequenceNumber
       JobChainCall*                                 run in parallel within the step
-        SequenceNumber, Description, IgnoreStatus
+        SequenceNumber, Description, IgnoreStatus, StepWaitingOnJob
         JobDefinition@path                          the definition it runs (or an inline System_Internal_Chain... one)
         JobChainCallInExpressionParameter*          LocalJobDefinitionParameter@path, Expression
         JobChainCallInReferenceParameter*           LocalJobDefinitionParameter, SourceJobDefinitionParameter (an earlier call's output)
+        JobChainCallSchedulingParameter*            Name (StartTime, Queue, ...), Expression (`+00:15`)
         JobChainCallWaitEvent*                      EventDefinition@path
         JobChainCallPrecondition                    TimeWindow@path, TimeWindowStatus, TimeZone@path, Expression
 ```
@@ -94,15 +97,15 @@ Rules for the spec:
 | `Library/`, `Trigger/` | shared RedwoodScript code, triggers on RunMyJobs events | read when a script imports the library; triggers need a decision |
 | `Application/`, `Partition/` | folders | `group_name`, tags |
 
-File events are event definitions with a file component (directory, pattern, poll interval, minimum size, minimum age, check that the file is not in use) *(unverified shape)*: read every element under the event and record it.
+File events are `FileEventDefinition` (`EventDefinition`, `ProcessServer`, `Directory`, `Pattern`, `MoveDirectory`, `OverwriteFile`, `PollInterval` seconds, `MinimalSize` bytes, `MinimalAge` seconds, `CheckLock`; field names *from the data model*). An export of the event alone holds only its name: ask for the file part. When it is there, read every element and record it.
 
 ## Submit frames and time windows
 
 *(Unverified shapes; schedules are often absent from exports: ask for them.)*
 
-- `SubmitFrame/<P>.<Name>.xml`: `SubmitFrameElement*` each with `Unit` (minutes, hours, days, weeks, months), `EveryNumberOf`, a start time, an optional `DuringTimeWindow`; the frame has a time zone and an optional end date. Several elements are a union of cycles.
+- `SubmitFrame/<P>.<Name>.xml`: `SubmitFrameElement*` each with `Unit` (seconds to months), `EveryNumberOf`, `StartTime`, `StartTimeZone`, `DuringTimeWindow`, `MustFitTimeWindow`, `PreserveTimes`; the frame can have an end date. Several elements are a union of cycles.
 - A job group (or the submit itself) binds a frame to a definition. If the binding is not in the export, ask which frame starts which unit.
-- `TimeWindow/<P>.<Name>.xml`: elements that open the window on days, dates and hours; windows can include or exclude other windows; an element includes its opening time but not its closing time.
+- `TimeWindow/<P>.<Name>.xml`: `TimeWindowElement*` with `TimeOfDayFrom`/`To`, `WeekdayFrom`/`To`, `DayFrom`/`To`, `MonthFrom`/`To`, `DateFrom`/`To`, `DayShift`, `PeriodFunction`, `TimeZone`; windows can include or exclude other windows; an element includes its opening time but not its closing time.
 
 Translate them with [scheduling.md](scheduling.md). When the user gives a schedule in words or a screenshot instead, write it in the spec as given, marked *from the user*.
 
@@ -117,6 +120,8 @@ grep -rl -E 'jcsSession|jcsJobContext' <export>                                 
 grep -h -o '<Action>[^<]*' -r <export> | sort | uniq -c                           # status handler actions
 grep -h -o 'TimeWindow type="TimeWindow" path="[^"]*"' -r <export> | sort | uniq -c
 ```
+
+`SimpleConstraint*` on a parameter lists or checks the values a submitter may enter (`List` data `,high,low`; `Expression` data `=value <= 500000`): check them in run config when a person still starts the job by hand.
 
 Compare the list of called definitions with the files present: every path that is neither a file nor a `System_*` / `SAP_*` built-in is a finding.
 

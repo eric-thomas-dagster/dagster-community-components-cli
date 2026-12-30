@@ -19,24 +19,26 @@ Every schedule gets an explicit `execution_timezone` and starts `default_status:
 
 ## Submit frame elements to cron
 
-One `cron_schedule` per element (a frame with several elements is a union of cycles: several schedules over the same assets, named `<unit_id>_schedule_<n>`). `schedule_name` must be unique in the project.
+How a frame counts, skips and ends: [runtime-rules.md](runtime-rules.md#submit-frames). One `cron_schedule` per element (a frame with several elements is a union of cycles: several schedules over the same assets, named `<unit_id>_schedule_<n>`). `schedule_name` must be unique in the project.
 
 | Element | `cron_expression` | Notes |
 |---|---|---|
 | daily at HH:MM | `M H * * *` | |
 | weekly on days at HH:MM | `M H * * 1,2,3,4,5` | days as cron numbers (0 or 7 = Sunday) |
 | monthly on day N at HH:MM | `M H N * *` | |
-| every n minutes | `*/n * * * *` | when n does not divide 60, cron resets each hour: declare it |
+| every n minutes | `*/n * * * *`, or with a start time HH:MM the minutes counted from MM (`7-59/15 * * * *`) | counts from the frame's base time, not the hour; when n does not divide 60, cron resets each hour: declare it |
 | every n minutes inside a window HH1:MM-HH2:MM on days | `*/n HH1-HH2' * * <days>` where HH2' is HH2 if MM is not 00, else HH2-1 | minute-level window edges round to whole hours: add `run_window` with the exact window on the assets to keep the edges |
-| every n hours | `0 */n * * *` (inside a window: `0 HH1-HH2' * * <days>`) | |
+| every n hours | `M H1,H1+n,... * * *` counted from the start time (`30 1-23/4 * * *`); `0 */n * * *` only when it starts on the hour at a multiple of n | when n does not divide 24, declare it |
+| every n days, weeks or months with n above 1 | fire daily, weekly or monthly and keep the right ones with `only_on_dates`, or ask | cron cannot count from a base date |
+| element with `DuringTimeWindow` | the cron inside the window; `MustFitTimeWindow` false also starts one run when the window opens | [runtime-rules.md](runtime-rules.md#submit-frames) |
 | cron given by the user | as given | |
-| frame end date | `end_date: "YYYY-MM-DD"` | |
+| frame end date | `end_date: "YYYY-MM-DDTHH:MM:SS+01:00"`, with the zone's offset: no start at or after it | a bare date is read as midnight **UTC**. Whether RunMyJobs still starts on the end date itself: ask |
 | frame start (first valid date) | `start_date: "YYYY-MM-DD"` | |
 | frame time zone | `execution_timezone: <IANA>` | `CET`/`MET` as `Europe/Brussels`, `EET` `Europe/Athens`, `WET` `Europe/Lisbon` |
 
 `asset_keys` lists every asset of the unit that the run should materialize (all calls of the chain). Assets started by automation rules are not listed: a chain with a wait event is scheduled only up to the wait.
 
-**Overlap.** A tick starts a run even when the last one is still going (`if_running: allow`). If RunMyJobs did not start a second job while one ran, set `if_running: skip`, or `queue` with a run-queue limit on the tag `if_running/job` in `dagster.yaml`.
+**Overlap.** Set `if_running: skip` on every schedule that replaces a submit frame: RunMyJobs skips a start that falls while the last run of the frame is still going. (`allow`, the component's default, would start a second run.)
 
 **Partitioned chains.** With `partition_type` / `partition_start` on the schedule (and the same on the assets), each tick runs the latest finished partition: a daily tick at 02:00 runs yesterday's date. The cron must fit the partition cadence. See [edge-cases.md](edge-cases.md#run-date-partitions).
 
@@ -58,7 +60,7 @@ A calendar of explicit run dates (a RunMyJobs calendar listing days): `only_on_d
 
 ## Time windows
 
-A time window on a call, a step, a definition or a queue is a `run_window` on the call's component: `"HH:MM-HH:MM <IANA tz> [day,day,...]"` (days `mon`..`sun`; `00:00-24:00` is the whole day). Outside the window the asset does no work.
+A time window used as a **precondition** is a `run_window` on the call's component (a window set on a definition, queue or call makes the job *wait* instead: [runtime-rules.md](runtime-rules.md#time-windows)): `"HH:MM-HH:MM <IANA tz> [day,day,...]"` (days `mon`..`sun`; `00:00-24:00` is the whole day). Outside the window the asset does no work.
 
 | RunMyJobs | Component fields |
 |---|---|
