@@ -30,7 +30,7 @@ Read in the open-source Data Collector code (Apache 2.0, a public copy last upda
 - With a header line, a row **longer** than the header is a **record error** unless extra columns are allowed (then `_extra_01`, `_extra_02`, ...). A **shorter** row leaves the last fields **missing**, not null.
 - Every value is text. An empty value is `""`, never null, unless "parse nulls" is on and the value equals the null constant.
 - Without a header the fields are named `0`, `1`, `2`, ...
-- A line longer than Max Record Length (`csvMaxObjectLen`, 1024 by default) is an error.
+- A record longer than Max Record Length (`csvMaxObjectLen`, 1024 by default, line end included) is an error; reading goes on with the next one.
 - A byte-order mark stays in the first field's name (`\ufeffCountry Name`), so `/'Country Name'` does not exist. Read such a file as `utf-8`, not `utf-8-sig`, and check how the pipeline names that field.
 - pandas changes all of this: use the `csv` module, or `read_csv(dtype=str, keep_default_na=False)` once you know no row has a different length.
 
@@ -40,14 +40,26 @@ Read in the open-source Data Collector code (Apache 2.0, a public copy last upda
 
 **Local FS and Hadoop FS.**
 
-- File name: `<uniquePrefix>_<uuid>.<suffix>`; no prefix, no underscore; `_tmp_` in front while it is open. The directory comes from the template at the Time Basis, in the stage's Data Time Zone.
+- File name: `<uniquePrefix>_<uuid>.<suffix>`; no prefix, no underscore; no suffix, no dot; `_tmp_` in front while it is open. For a name that a retried run writes again, make the uuid from the run: `uuid.uuid5(uuid.NAMESPACE_OID, context.run.run_id)`. The directory comes from the template at the Time Basis, in the stage's Data Time Zone.
 - A closed file sends an event with `filepath`, `filename`, `length`.
 - The header line comes from the **first record** written to that file. Later records are written in their own field order without a check, so records with different fields shift columns. Only a Field Order (or records that all have the same fields) makes the file regular.
 - `csvHeader` is NO_HEADER by default: no header line, as in Reading files.
-- The CSV format writes `\r\n` line ends and quotes only when needed. Null becomes empty. Newlines inside a value are replaced by a space when Replace New Line Characters is on.
+- The CSV format writes `\r\n` line ends. Null becomes empty. With Replace New Line Characters on, each `\n` and each `\r` in a value becomes `csvReplaceNewLinesString`: a space by default, nothing when that is empty.
+- It quotes a value that holds the delimiter, a quote or a line break, **starts with a character up to `#`** (space, `!`, `"`, `#`), **ends with a space or control character**, or is empty **and first on the line**. Python's `csv` module differs in the last three. When the files must be identical:
+
+```python
+def csv_line(values, delimiter=","):
+    out = []
+    for i, value in enumerate(values):
+        text = "" if value is None else str(value)
+        quote = i == 0 if not text else text[0] <= "#" or text[-1] <= " " or any(c in text for c in (delimiter, '"', "\r", "\n"))
+        out.append('"' + text.replace('"', '""') + '"' if quote else text)
+    return delimiter.join(out) + "\r\n"
+```
+
 - A record whose root is a plain MAP (made in a script with `{...}`) is an error in delimited output; a Field Order set to LIST_MAP before the destination fixes it.
 
-**Error records to a file** (`...ToErrorLocalFSDTarget`): one file per run or size, in StreamSets' own record format, under `directory` with `uniquePrefix`. Write JSON lines with the record, the stage and the message, and say the format differs.
+**Error records to a file** (`...ToErrorLocalFSDTarget`): one file per run or size, in StreamSets' own record format, under `directory` with `uniquePrefix`. Write JSON lines with the record, the stage and the message, and say the format differs. `errorRecordPolicy: ORIGINAL_RECORD` writes the record as the origin made it, so before any Field Masker or Field Remover: card numbers and the like are readable in that file. Tell the owner.
 
 ## Numbers and dates as text
 
@@ -100,6 +112,7 @@ Decide with the owner whether the new files should keep `3.7172384E7`: a reader 
 - **Preconditions** must all be true. One that cannot be evaluated counts as failed.
 - **An expression that fails** (a text that is not a number, a missing parent path, `math:round` on a whole number) sends the record to On Record Error. That includes a Stream Selector predicate. Do not let Python raise for the whole run, and do not turn the failure into null.
 - **The `default` lane** takes a record only when no other predicate was true.
+- **An error ends the record on that branch only.** When two stages read the same lane, one can write a record to its destination while the other sends the same record to error; both are right. A branch that ends in Trash still produces error records, so port its processors when the error count or error file matters.
 - **A script in BATCH mode that raises stops the pipeline** (the exception ends the batch and the run). In RECORD mode only that record goes to error.
 
 ## Field processors
@@ -140,7 +153,7 @@ Decide with the owner whether the new files should keep `3.7172384E7`: a reader 
 ## Lookups
 
 - **Static Lookup.** The found value is written as text. A key that is not found leaves the output field **as it was**: unset when it is new, and the original value when the output is the input field.
-- **JDBC Lookup.** The SQL is filled in as text and the answer cached by that text. Columns without a mapping are added as `/<column>` (an entry with only a `dataType` means no mapping). A default value in a mapping makes a miss use the defaults instead of the missing-row setting. Several rows: the first, one record per row, or a list.
+- **JDBC Lookup.** The SQL is filled in as text and the answer cached by that text. Columns without a mapping are written to `/<column>` (an entry with only a `dataType` means no mapping), **over a field that is already there**: `select *` from a table with its own `id` replaces the record's `/id`, and later stages use the new one. A default value in a mapping makes a miss use the defaults instead of the missing-row setting. Several rows: the first, one record per row, or a list.
 - **MongoDB Lookup** (`MongoDBDProcessor`). The query is the mapped fields that the record has; none of them is a record error. The document goes to `resultField`. FIRST_ONLY or one record per document; a miss goes to error or passes on.
 - **Redis Lookup** (`RedisLookupDProcessor`). Key from an expression, by type STRING, LIST, HASH or SET; a miss leaves the output unset.
 - **HTTP Client processor.** One request per record. A GET sends no body. A status outside 200 to 299 is a record error unless the stage has an action for that status.
@@ -151,12 +164,13 @@ Decide with the owner whether the new files should keep `3.7172384E7`: a reader 
 - **Pipeline Finisher** ends the pipeline on any record it gets. With `resetOffset: true` the next start reads from the beginning: a full read each run, no stored offset.
 - **JDBC Producer.** Explicit mappings (`columnNames`: `{field, columnName, paramValue}`) are added to the match by name. `paramValue` other than `?` is SQL around the value. Fields with no column are dropped; a record with no matching column is an error. A failing record goes to error on its own unless `rollbackOnError` is on: then the whole batch.
 - **JDBC Tee** (`JdbcTeeDProcessor`) writes like the JDBC Producer, puts generated columns (an identity value) back into the record, and passes **every** record on, also those it reported as failed.
-- **Cassandra destination.** Null and missing fields are **left out** of the INSERT, so a stored value stays. Writing a null instead deletes the stored value. An INSERT replaces a row with the same key. A value of the wrong type is a record error.
+- **Cassandra destination.** Null and missing fields are **left out** of the INSERT, so a stored value stays. Writing a null instead deletes the stored value. An INSERT replaces a row with the same key. UUID text is written to a `uuid` column. A value that cannot be converted to the column's type is a record error. A record **without its key** is not: the statement cannot be prepared, and the pipeline stops. So does any other error from the server, apart from a write timeout, which is a record error in unbatched mode. Usually skip and count such a record, and say so.
 - **MongoDB destination.** The operation comes from the `sdc.operation.type` header; a record without it is an error. UPDATE is `$set` (with the upsert option, inserts). A bulk failure sends the whole batch to error.
 - **Redis destination.** One key and value per mapping (STRING, LIST, SET, HASH); a missing key or value is skipped; operation 2 deletes the key.
 
 ## Scripts, commands and events
 
+- **A script sees each batch as a whole** in BATCH mode, an empty one too: `records[0]` without a check raises there. A `try` around the whole loop sends one record to error and **loses the rest of the batch**; a `try` inside the loop loses nothing. Look which one the script has. Losing records is rarely wanted: write the rest, say so, and ask the owner.
 - **Script records.** A null written to an existing field keeps its type, to a new one it is text. Header attributes the script deletes are deleted. `NULL_INTEGER` and the like are typed nulls. `sdcFunctions.*` are older names for `sdc.*`.
 - **Shell executor** (`ShellDExecutor`). One run of the script per record, usually per event. Its `environmentVariables` are expressions; the script itself is passed to `sh` unchanged. A non-zero exit code or the timeout (milliseconds) is a record error, not a pipeline failure.
 - **Email executor** (`EmailDExecutor`). One message per record and per configured email whose condition is true.

@@ -1,6 +1,6 @@
 # Worked examples
 
-Every file here was loaded with `dg check defs` and its test run with `pytest` on Dagster 1.13.35 and `dagster-community-components` 0.10.280, in a project whose package is `my_pkg` (replace it with yours). The pipelines are public StreamSets sample pipelines except the illustrative registry-sink one.
+Every file here was loaded with `dg check defs` and its test run with `pytest` on Dagster 1.13.35 and `dagster-community-components` 0.10.321, in a project whose package is `my_pkg` (replace it with yours). The pipelines are public StreamSets sample pipelines except the illustrative registry-sink one.
 
 ## Contents
 
@@ -12,18 +12,18 @@ Every file here was loaded with `dg check defs` and its test run with `pytest` o
 
 ## Test patterns
 
-- **Stand-ins at the client boundary.** SQLite for any SQL database (a schema-qualified destination: `ATTACH DATABASE '<file>' AS <schema>` in a `connect` event listener); a small fake client class with the methods the code calls (`list_objects_v2`, `get_object`) wrapped in a `dg.ConfigurableResource` for S3 or SaaS APIs; `tmp_path` files for directories.
-- **Connections replaceable by the test.** Build clients in a resource or a small module-level function (`dest_engine()`), and read URLs from environment variables, so the test sets `monkeypatch.setenv(...)` or replaces the function. Never put a real URL in a test.
+- **Stand-ins at the client boundary.** SQLite for any SQL database (a schema-qualified destination: `ATTACH DATABASE '<file>' AS <schema>` in a `connect` event listener); a small fake client class with the methods the code calls (`list_objects_v2`, `get_object`; for Cassandra a session with `prepare` and `execute`) wrapped in a `dg.ConfigurableResource` for S3 or SaaS APIs; `tmp_path` files for directories.
+- **Connections replaceable by the test.** Build clients in a resource or a small module-level function (`dest_engine()`), and read URLs from environment variables, so the test sets `monkeypatch.setenv(...)` or replaces the function. Shared fakes in `tests/conftest.py` are imported with `from tests.conftest import ...` (the project template has a `tests/__init__.py`). Never put a real URL in a test.
 - **Incremental runs.** Materialize two or three times on one `dg.DagsterInstance.ephemeral()`; the offset lives in the previous materialization's metadata.
 - **Runtime parameters.** A `dg.Config` field per non-secret parameter whose default reads `SDC_PARAM_<NAME>` and falls back to the exported default; the test overrides it with `run_config`.
-- **Error routing.** Feed one record a stage rejects and assert it reached no destination, the per-stage count, and that `no_error_records` did not pass.
+- **Error routing.** Feed one record a stage rejects and assert it went no further on that branch, the per-stage count, and that `no_error_records` did not pass.
 - **Registry sinks.** Materialize the pipeline asset and the sink together (`resolve_implicit_global_asset_job_def().execute_in_process(asset_selection=[...])`) with the sink's URL variable pointing at SQLite.
 
 ## Worked example: S3 CSV to per-file tables
 
 StreamSets sample "AWS Marketplace Data - Disbursed": an S3 origin (CSV objects under a prefix) -> Field Mapper (column names) -> Expression Evaluator (date and table from the object name) -> Field Mapper (decimals) -> JDBC Producer (table per file); the origin's `finished-file` event -> Expression Evaluator with a `record-count > 0` precondition -> JDBC Query executor (`UPDATE ... SET current = 0 WHERE effective_date < ...`). Retry forever; ToErrorNull error destination.
 
-What it shows: a cursor `(LastModified, key)` in materialization metadata, an event-driven query after its file's rows, a precondition as a condition, per-stage error counts and the check, a STOPPED sensor that requests one run for all new objects, `RetryPolicy(max_retries=3)` for retry forever, and a module whose `defs = dg.Definitions(...)` holds every object of the module (anything outside it would be ignored).
+What it shows: a cursor `(LastModified, key)` in materialization metadata, an event-driven query after its file's rows, a precondition as a condition, per-stage error counts and the check, a STOPPED sensor that requests one run for all new objects and waits while one is running, `RetryPolicy(max_retries=3)` for retry forever, and a module whose `defs = dg.Definitions(...)` holds every object of the module (anything outside it would be ignored).
 
 `src/my_pkg/defs/aws_marketplace_data_disbursed/__init__.py`:
 
@@ -182,6 +182,9 @@ source = dg.AssetSpec(SOURCE, group_name="streamsets", kinds={"s3"}, description
 
 @dg.sensor(name=f"{ASSET}_sensor", target=[ss_aws_marketplace_data_disbursed], minimum_interval_seconds=60, default_status=dg.DefaultSensorStatus.STOPPED)
 def ss_aws_marketplace_data_disbursed_sensor(context: dg.SensorEvaluationContext, s3: S3Resource):
+    busy = [dg.DagsterRunStatus.QUEUED, dg.DagsterRunStatus.NOT_STARTED, dg.DagsterRunStatus.STARTING, dg.DagsterRunStatus.STARTED]
+    if context.instance.get_runs(dg.RunsFilter(statuses=busy, tags={"dagster/sensor_name": context.sensor_name}), limit=1):
+        return dg.SkipReason("a run is still reading: it has not stored its offset yet")
     cfg = DisbursedConfig()
     after = tuple(context.cursor.split("|", 1)) if context.cursor else None
     objs = new_objects(s3.get_client(), cfg.aws_bucket, cfg.aws_prefix, after)

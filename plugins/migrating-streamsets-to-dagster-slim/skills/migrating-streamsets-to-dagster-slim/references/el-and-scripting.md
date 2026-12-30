@@ -45,12 +45,12 @@ Column-wise or record-wise: an expression that reads only the record's own field
 | `str:substringBefore`, `str:substringAfter` | commons-lang semantics (no separator: the whole string / empty); newer releases only |
 | `str:unescapeJava(s)` | commons-lang `unescapeJava` (`\\n` to newline); null gives null |
 | `math:abs`, `ceil`, `floor`, `max`, `min` | Null gives null. A numeric text is read as a double when it has a `.`, else a whole number. `ceil`, `floor` and `round` of a **whole number are an error**, and so are two arguments of different types (source) |
-| `math:round` | Java `Math.round`: **half up** (2.5 gives 3, -2.5 gives -2; Python's `round` gives 2): use `math.floor(x + 0.5)`; the result is a whole number |
+| `math:round` | Java `Math.round`: **half up** (2.5 gives 3, -2.5 gives -2; Python's `round` gives 2): `f = math.floor(x)`, then `f + (x - f >= 0.5)`; the result is a whole number (`math.floor(x + 0.5)` gives 1 for 0.49999999999999994) |
 | `math:sqrt`, `pow`, `log`, `log10`, `exp` | Java edge cases (NaN, -Infinity) |
 | `time:now()` | Fixed once per record, not per run |
 | `time:createDateFromString`, `createDateFromStringTZ`, `extractStringFromDate`, `dateTimeToMilliseconds`, `millisecondsToDateTime`, `dateTimeZoneOffset` | Java date patterns (`yyyy-MM-dd HH:mm:ss`) map to strftime only for the common letters; check others. Without a time zone argument they use the engine's own zone: ask for it. `extractStringFromDate(null, ...)` is `""`; `createDateFromString` of an empty text is null, of a wrong text an error, while `createDateFromStringTZ` gives null (source) |
 | `time:extractStringFromDateTZ(date, zone, format)` | As above in the given zone; an unknown zone or format gives `""` (source) |
-| `YYYY() YY() MM() DD() hh() mm() ss() SSS()` | Date parts of the Time Basis in the stage's Data Time Zone (`configs.timeZoneID`), in directory templates |
+| `YYYY() YY() MM() DD() hh() mm() ss() SSS()` | Date parts of the Time Basis in the stage's Data Time Zone (`configs.timeZoneID`), in directory templates; `hh()` is 00 to 23 |
 | `uuid()` | A random UUID per record |
 | `pipeline:id()`, `title()`, `name()`, `version()` | From the export (`pipeline:name()` is the pipeline id, not the title) |
 | `runtime:conf(name)` | A Data Collector property: carry it as an environment variable and say which |
@@ -83,6 +83,7 @@ An expression that uses a refused function makes its stage a port by hand. Colum
 Data Collector evaluates expressions with a standard JSP 2.0 EL library, and that specification fixes the conversions:
 
 - **Null as text is `""`.** `${str:toUpper(record:value('/missing'))}` sets `""`, not null. An expression that only reads a field (`${record:value('/missing')}`) stays null.
+- **`NULL` in capitals is a constant holding null**, the same as `null` (read in the source).
 - **Null in arithmetic is 0.** `==` with null is true only for two nulls; `<` and `>` with null are false.
 - **Text to number** happens in arithmetic and in comparisons with a number. A text that is not a number is an error, not 0.
 - `${empty x}` is true for null, `""`, and an empty list or map.
@@ -91,7 +92,7 @@ These rules come from the specification and were not measured. When a pipeline d
 
 ## Scripting evaluators
 
-Order of preference: reimplement in plain Python (or a DataFrame expression) with a test, then a registry component (`script_evaluator`), then run the script in its engine. Keep the original script verbatim in a file next to the code (`<stage>.js`, `.groovy`, `.py`) and mark the stage `reimplemented`.
+Order of preference: reimplement in plain Python (or a DataFrame expression) with a test, then a registry component (`script_evaluator`), then run the script in its engine. Keep the original script verbatim in a file next to the code (`<stage>.js`, `<stage>.groovy`, `<stage>.jython.txt`) and mark the stage `reimplemented`. Never save a Jython script as `.py` under `defs/`: `load_from_defs_folder` would import it, which runs it.
 
 The scripting objects all three evaluators share: `records` (the batch), `output.write(record)` (and `output.write(record, lane)`), `error.write(record, message)`, `state` (a dict kept across batches within a run), `log`, `sdc.userParams` (script parameters, verified on all three), `sdcFunctions.createRecord` / `sdc.createRecord`, `sdc.createEvent` / `sdc.toEvent` (events to the stage's event lane). Modes: RECORD (the script runs once per record, `record` bound) or BATCH. Init and destroy scripts run once.
 
