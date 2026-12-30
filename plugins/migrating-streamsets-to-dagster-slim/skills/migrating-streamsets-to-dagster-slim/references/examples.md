@@ -84,11 +84,11 @@ def column_name(name: str) -> str:
     return re.sub(r"['.()]", "", n)
 
 
-def from_object_name(key: str, prefix: str, table_prefix: str) -> tuple[str, str]:
-    """(effective_date, table) from an object name, as ExpressionEvaluator_01 and _02 compute them (str:regExCapture: empty when nothing matches)."""
+def from_object_name(key: str, prefix: str, table_prefix: str) -> tuple[str | None, str]:
+    """(effective_date, table) from an object name, as ExpressionEvaluator_01 and _02 compute them (str:regExCapture: null when nothing matches, which concat writes as nothing)."""
     d = re.search(re.escape(prefix) + r"/\w*?_(\d{4}-\d{2}-\d{2}).csv", key)
     t = re.search(re.escape(prefix) + r"/(\w*?)_\d{4}-\d{2}-\d{2}.csv", key)
-    return (d.group(1) if d else ""), table_prefix + (t.group(1) if t else "")
+    return (d.group(1) if d else None), table_prefix + (t.group(1) if t else "")
 
 
 def map_value(v):
@@ -162,7 +162,7 @@ def ss_aws_marketplace_data_disbursed(context: dg.AssetExecutionContext, config:
                 context.log.warning(f"JDBCProducer_01: row of {o['Key']} sent to error: {e}")
         if len(rows) > 0:  # the finished-file event passes ExpressionEvaluator_02's preconditions only when record-count > 0
             query = query or _engine("SDC_SQLALCHEMY_URL_JDBCQUERY_01")
-            sql = RETIRE_SQL.replace("${record:value('/table')}", table).replace("${record:value('/effective_date')}", effective_date)
+            sql = RETIRE_SQL.replace("${record:value('/table')}", table).replace("${record:value('/effective_date')}", effective_date or "")
             try:
                 with query.begin() as c:
                     c.execute(sa.text(sql))
