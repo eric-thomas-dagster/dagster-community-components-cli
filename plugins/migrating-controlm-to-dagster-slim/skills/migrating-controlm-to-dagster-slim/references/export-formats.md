@@ -5,6 +5,7 @@ How to read the two export formats as text, to write the spec. Never run anythin
 ## Contents
 
 - [Automation API JSON](#automation-api-json)
+- [Shared folders (ReferencePath)](#shared-folders-referencepath)
 - [XML DEFTABLE](#xml-deftable)
 - [Calendars (DEFCAL and Calendar objects)](#calendars-defcal-and-calendar-objects)
 - [Inventory commands](#inventory-commands)
@@ -40,6 +41,27 @@ Reading rules:
 - **Events.** `{"Event": "NAME", "OrderDate": "ODAT"}` (default ODAT); `"OR"`, `"AND"`, `"("`, `")"` entries in the list are operators.
 - **If actions.** An `If` has `CompletionStatus` (`OK`, `NOTOK`, an exit code, `ANY`, `Even`, `Odd`, `>3`), and one or more action objects: `Mail`, `Action:SetToOK`, `Action:SetToNotOK`, `Action:Rerun`, `Run` / `Action:Run`, `Event:Add`, `Event:Delete`, `Action:Set`, `Action:Notify`. `If:Output` has `Code` (a pattern). Newer files spell the same things `If:CompletionStatus` and `Action:Mail`.
 
+## Shared folders (ReferencePath)
+
+```json
+"REPORTS": {"Type": "Folder", "OrderMethod": "Manual", "Variables": [{"outdir": "/data/reports"}],
+  "SALES": {"Type": "SubFolder", "ReferencePath": "REPORT_TEMPLATE", "Variables": [{"repname": "sales"}]},
+  "STOCK": {"Type": "SubFolder", "ReferencePath": "REPORT_TEMPLATE", "Variables": [{"repname": "stock"}]}},
+"REPORT_TEMPLATE": {"Type": "Folder", "Build": {"Type": "Job:Command", "Command": "report.sh %%repname %%outdir"}}
+```
+
+`ReferencePath` names a folder whose jobs the sub-folder runs. Here `REPORTS` has two jobs, `SALES/Build` (`report.sh sales /data/reports`) and `STOCK/Build` (`report.sh stock /data/reports`).
+
+- Copy the referenced folder's jobs, `Flow`, conditions, `If` actions and resources into each sub-folder, then convert the copies like any other job: assets `reports_sales__build` and `reports_stock__build`, each with its own deps and events.
+- Variables, innermost first: the job's, the sub-folder's, the parent folder's, then the referenced folder's own as defaults. Substitute per copy: a value such as `%%repname` differs in each.
+- What the sub-folder itself sets (`eventsToAdd`, `eventsToWaitFor`, `When`, `RunAs`, `Host`) belongs to that sub-folder only. Its waits go on the first jobs of its copy, its adds on the last ones.
+- A condition name that holds a variable (`%%repname._DONE`) is a different condition in each copy. One with a fixed name is shared: every copy adds the same one, so check who waits for it.
+- A referenced folder that is only a template gets no assets and no schedule: header line `<TEMPLATE>: used by <folders> through ReferencePath`. When it is also ordered by itself (`OrderMethod` is not `Manual` and it has a `When`), ask before you leave it out.
+- A referenced folder may itself hold sub-folders with a `ReferencePath`: expand those first.
+- `ReferencePath` pointing at a folder that is not in the files: finding; the sub-folder's jobs are unknown.
+
+`OrderMethod` absent means Automatic: the folder is ordered on the days in its `When`. `Manual` ignores `When`.
+
 ## XML DEFTABLE
 
 From `exportdeffolder` or the Planning domain. Structure:
@@ -69,7 +91,7 @@ From `exportdeffolder` or the Planning domain. Structure:
 | `CMDLINE` starting with `ctmfw` | a file watcher | `Job:FileWatcher:*` |
 | `NODEID` (older: `HOST`), `RUN_AS` | host, Run-As | `Host`, `RunAs` |
 | `TIMEFROM`, `TIMETO` | time window; on a folder: for every job without its own | `FromTime`, `ToTime` |
-| `DAYS`, `WEEKDAYS` (0-6, 0 = Sunday), `DAYSCAL`, `WEEKSCAL`, `DAYS_AND_OR`, `JAN` .. `DEC` (`1` = active), `DATE`, `ACTIVE_FROM`, `ACTIVE_TILL`, `CONFCAL` + `SHIFT` | When | `MonthDays`, `WeekDays`, `MonthDaysCalendar`, `WeekDaysCalendar`, `DaysRelation`, `Months`, `SpecificDates`, `StartDate`, `EndDate`, `ConfirmationCalendars` |
+| `DAYS`, `WEEKDAYS` (0-6, 0 = Sunday), `DAYSCAL`, `WEEKSCAL`, `DAYS_AND_OR`, `JAN` .. `DEC` (`1` = active), `DATE`, `ACTIVE_FROM`, `ACTIVE_TILL`, `CONFCAL` + `SHIFT` + `SHIFTNUM` | When | `MonthDays`, `WeekDays`, `MonthDaysCalendar`, `WeekDaysCalendar`, `DaysRelation`, `Months`, `SpecificDates`, `StartDate`, `EndDate`, `ConfirmationCalendars` (`Calendar`, `ExceptionPolicy`, `ShiftBy`) |
 | `RULE_BASED_CALENDARS NAME` (`*` = all of the parent's), `RULE_BASED_CALENDAR` (the definition, in the folder), `RULE_BASED_CALENDAR_RELATIONSHIP` | rule-based calendars | `RuleBasedCalendars` |
 | `CONFIRM="1"` | needs confirmation | `Confirm: true` |
 | `CYCLIC="1"`, `INTERVAL` (`010M`), `CYCLIC_TYPE`, `CYCLIC_TIMES_SEQUENCE` | cyclic | `Rerun` / `RerunIntervals` / `RerunSpecificTimes` |
@@ -83,6 +105,8 @@ From `exportdeffolder` or the Planning domain. Structure:
 | `ON STMT CODE` (`OK`, `NOTOK`, `COMPSTAT=n`, a pattern) + `DOMAIL`, `DOACTION ACTION="OK"\|"NOTOK"\|"RERUN"`, `DOCOND`, `DOFORCEJOB`, `DOSHOUT`, `DOAUTOEDIT` | On-Do actions | `If` / `If:Output` |
 | `DOMAIL DEST`, `CC_DEST` (or `CC`), `SUBJECT`, `MESSAGE`, `ATTACH_SYSOUT` | mail fields | `To`, `CC`, `Subject`, `Message`, `AttachOutput` |
 | `ADJUST_COND="Y"` | a wait for a job that is not ordered that day is dropped, so the waiter still runs: with a waiter ordered on more days than its upstream, ask, and declare it (the rule waits for the upstream) | - |
+| `MAXWAIT` | days a job stays active after its order day | `DaysKeepActive` |
+| `SHIFT`, `SHIFTNUM` without a `CONFCAL` | exports write them on every job (`IGNOREJOB`, `+00`): no effect | - |
 | `AUTOARCH`, `SYSDB`, `MAXDAYS`, `MAXRUNS` | output archive settings: no counterpart, header line | - |
 | `CALENDAR` on a folder or job | a calendar name: treat it like `DAYSCAL`, and as a finding when the calendar is not in the files | - |
 | `SHOUT WHEN="LATETIME" TIME`, `WHEN="OK"\|"NOTOK"` | notifications | `Notify:*` |
@@ -104,6 +128,24 @@ Real exports come from many versions and tools. Read these as the same thing, an
 | interval counted from (`IND_CYCLIC`) | `S` / `START`, `E` / `END` |
 | quantitative resource | `QUANTITATIVE NAME QUANT`, `RESOURCE NAME QUANTITY` |
 | `WEEKDAYS="ALL"` | every day |
+| `OUTCOND SIGN` | `+` / `ADD`, `-` / `DEL` |
+| end of the time window | `TIMETO`, `TIMEUNTIL` |
+| variable as one attribute | `NAME="%%A" VALUE="b"`, `AUTOEDIT EXP="%%A=b"` |
+| On-Do action | `DOACTION ACTION="X"`, `DO ACTION="X"` |
+| who orders the folder | `FOLDER_ORDER_METHOD`, `TABLE_USERDAILY`: `SYSTEM` or a user daily's name (ask when that user daily runs); empty = manual |
+| run-time shout | `SHOUT WHEN="EXECTIME" TIME=">180"`: running longer than 180 minutes |
+
+### Plug-in jobs in XML
+
+Plug-in jobs keep their fields in variables. Read the prefix:
+
+| `APPL_TYPE` | Variables | Convert as |
+|---|---|---|
+| `FILE_TRANS` | `%%FTP-LHOST` / `%%FTP-RHOST` (the two hosts), `%%FTP-ACCOUNT` (connection profile), `%%FTP-LPATH1`, `%%FTP-RPATH1`, `%%FTP-UPLOAD1` (`1` = local to remote, `0` = remote to local), `%%FTP-TYPE1` (`I` binary, `A` text), then `...2` for the next pair | `Job:FileTransfer` |
+| `DATABASE` | `%%DB-ACCOUNT` (connection profile), `%%DB-EXEC_TYPE`, the query, or the script (`%%DB-SCRPT_NAME`, with `%%DB-SCRPT_PARMS-P001-VARIABLE` / `-VALUE` pairs), or the procedure (`%%DB-STP_*`) | `Job:Database:*` |
+| `FileWatch` | `%%FileWatch-*`: path, mode, interval, time limit | `Job:FileWatcher:*` |
+
+Text split over several numbered variables is one text: join the pieces in order. Some exports write the length before the text (`0021Backup has completed`): drop the number. List any `%%<PREFIX>-` name you do not recognize as a finding.
 
 `TASKTYPE="Job"` can carry both `MEMLIB` / `MEMNAME` and a `CMDLINE`: Control-M runs the script file for `Job` and the command line for `Command`. When both are there and differ (arguments only in `CMDLINE`), that is a finding: ask which one runs.
 
