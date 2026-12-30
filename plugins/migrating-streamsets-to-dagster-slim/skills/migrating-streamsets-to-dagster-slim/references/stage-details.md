@@ -29,6 +29,7 @@ Read in the open-source Data Collector code (Apache 2.0, a public copy last upda
 
 - With a header line, a row **longer** than the header is a **record error** unless extra columns are allowed (then `_extra_01`, `_extra_02`, ...). A **shorter** row leaves the last fields **missing**, not null.
 - Every value is text. An empty value is `""`, never null, unless "parse nulls" is on and the value equals the null constant.
+- Lines to Skip (`csvSkipStartLines`) leaves out that many lines **before** the header is read.
 - Without a header the fields are named `0`, `1`, `2`, ...
 - A record longer than Max Record Length (`csvMaxObjectLen`, 1024 by default, line end included) is an error; reading goes on with the next one.
 - A byte-order mark stays in the first field's name (`\ufeffCountry Name`), so `/'Country Name'` does not exist. Read such a file as `utf-8`, not `utf-8-sig`, and check how the pipeline names that field.

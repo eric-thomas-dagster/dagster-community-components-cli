@@ -32,7 +32,7 @@ What it shows: a cursor `(LastModified, key)` in materialization metadata, an ev
 
 Accounting (spec objects):
 - AmazonS3_01: replaced by `ss_aws_marketplace_data_disbursed` (S3 objects under AWS_PREFIX matching *.csv, read in LastModified order; the asset continues after the
-  last object of its previous materialization, kept in materialization metadata; a CSV with a header becomes one dict per row)
+  last object of its previous materialization, kept in materialization metadata; the first line is skipped (Lines to Skip = 1), the next is the header; one dict per row)
 - FieldMapper_01: folded into `ss_aws_marketplace_data_disbursed` (column names: lower case, space and dash to underscore, # to number, < to under, > to over, ' . ( ) removed)
 - ExpressionEvaluator_01: folded into `ss_aws_marketplace_data_disbursed` (effective_date and the target table taken from the object name; current = "1")
 - FieldMapper_02: folded into `ss_aws_marketplace_data_disbursed` (a value that is a decimal number such as 12.50 becomes a float)
@@ -142,6 +142,7 @@ def ss_aws_marketplace_data_disbursed(context: dg.AssetExecutionContext, config:
     written = 0
     for o in objects:
         body = client.get_object(Bucket=config.aws_bucket, Key=o["Key"])["Body"].read().decode("utf-8")
+        body = "".join(body.splitlines(keepends=True)[1:])  # Lines to Skip is 1: the line before the header
         rows = [r for r in csv.DictReader(io.StringIO(body)) if any((v or "").strip() for v in r.values())]
         effective_date, table = from_object_name(o["Key"], config.aws_prefix, config.table_prefix)
         cols = None
@@ -249,9 +250,9 @@ def test_rows_land_older_rows_are_retired_errors_are_counted_and_a_second_run_re
     monkeypatch.setenv("SDC_SQLALCHEMY_URL_JDBCQUERY_01", url)
     bucket = "aws-marketplace-cas-bucket"
     CLIENT.objects.clear()
-    CLIENT.put(bucket, "aws-marketplace-cas/sales_2020-01-02.csv", b"Line Item #,Amount\nA1,12.50\nA2,7\n", 1)
-    CLIENT.put(bucket, "aws-marketplace-cas/empty_2020-01-02.csv", b"Line Item #,Amount\n", 2)       # record-count 0: the event is discarded, no UPDATE
-    CLIENT.put(bucket, "aws-marketplace-cas/nosuch_2020-01-03.csv", b"Line Item #,Amount\nB1,1.00\n", 3)  # no table aws_nosuch: the row goes to error
+    CLIENT.put(bucket, "aws-marketplace-cas/sales_2020-01-02.csv", b"Report\nLine Item #,Amount\nA1,12.50\nA2,7\n", 1)
+    CLIENT.put(bucket, "aws-marketplace-cas/empty_2020-01-02.csv", b"Report\nLine Item #,Amount\n", 2)       # record-count 0: the event is discarded, no UPDATE
+    CLIENT.put(bucket, "aws-marketplace-cas/nosuch_2020-01-03.csv", b"Report\nLine Item #,Amount\nB1,1.00\n", 3)  # no table aws_nosuch: the row goes to error
     CLIENT.put(bucket, "aws-marketplace-cas/readme.txt", b"not a csv", 4)
     inst = dg.DagsterInstance.ephemeral()
 
