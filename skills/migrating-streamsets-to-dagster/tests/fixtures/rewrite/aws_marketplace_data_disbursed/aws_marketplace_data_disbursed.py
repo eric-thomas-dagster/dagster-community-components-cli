@@ -131,7 +131,7 @@ def ss_aws_marketplace_data_disbursed(context: dg.AssetExecutionContext, config:
                 context.log.warning(f"JDBCProducer_01: row of {o['Key']} sent to error: {e}")
         if len(rows) > 0:  # the finished-file event passes ExpressionEvaluator_02's preconditions only when record-count > 0
             query = query or _engine("SDC_SQLALCHEMY_URL_JDBCQUERY_01")
-            sql = RETIRE_SQL.replace("${record:value('/table')}", table).replace("${record:value('/effective_date')}", effective_date)
+            sql = RETIRE_SQL.replace("${record:value('/table')}", table).replace("${record:value('/effective_date')}", effective_date or "")
             try:
                 with query.begin() as c:
                     c.execute(sa.text(sql))
