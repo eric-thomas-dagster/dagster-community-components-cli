@@ -23,7 +23,7 @@ from .questions import pipeline_questions, render_questions
 from .split import plan as plan_split
 
 CONVERTED, REVIEW, UNMAPPED = "converted", "review", "unmapped"
-REGISTRY_PIN = "dagster-community-components>=0.10.266"       # the release the converter's emitted fields and resource calls were run against (0.10.266: http_resource caches one session per instance, closed by the runtime after each call; 0.10.236: Batch reference_files os: auto; 0.10.235: SalesforceV2 client credentials, WebHook auth through http_resource, Batch reference files; 0.10.234: semantic model ids read at run time, Synapse Spark job overrides, webhook callback, Azure ML, Batch and Salesforce file components)
+REGISTRY_PIN = "dagster-community-components>=0.10.328"       # the release the converter's emitted fields and resource calls were run against (0.10.266: http_resource caches one session per instance, closed by the runtime after each call; 0.10.236: Batch reference_files os: auto; 0.10.235: SalesforceV2 client credentials, WebHook auth through http_resource, Batch reference files; 0.10.234: semantic model ids read at run time, Synapse Spark job overrides, webhook callback, Azure ML, Batch and Salesforce file components)
 
 RUNTIME_SOURCE = (resources.files("adf_to_dagster") / "runtime.py").read_text(encoding="utf-8-sig")
 DFLOW_SOURCE = (resources.files("adf_to_dagster") / "dflow.py").read_text(encoding="utf-8-sig")
@@ -1976,8 +1976,8 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
     ssis_pkgs: dict[str, dict] = {}                    # qualified name -> declared package
     syn_ws: dict[str, dict] = {}                       # workspace -> {"notebooks": {name: deps}, "jobs": {name: deps}}
     sql_copies: list[dict] = []
-    adls_copies: list[dict] = []                       # delimited text in blob or ADLS to SQL, as ADLSToDatabaseAssetComponent
-    file_copies: list[dict] = []                       # same-format blob or ADLS file copies, as CloudStorageCopyAssetComponent
+    adls_copies: list[dict] = []                       # delimited text in blob or ADLS to SQL, as ObjectStoreCopyAssetComponent with dest_table
+    file_copies: list[dict] = []                       # same-format blob or ADLS file copies, as ObjectStoreCopyAssetComponent
     sql_files: list[dict] = []                         # SQL to one Parquet file, as SqlToFileAssetComponent
     deletes: list[dict] = []                           # Delete over blob or ADLS Gen2, as FsspecDeleteAssetComponent
     rest_calls: list[dict] = []                        # REST to a JSON file on a file server, as RestApiIngestionComponent (0.10.229)
@@ -2146,12 +2146,12 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                     flow_comps.append(attrs)
                     g.used_flows.add(c.spec["flow"])
                     g.flow_components.add(c.spec["flow"])
-                elif c.kind == "adls_copy":
+                elif c.kind in ("adls_copy", "file_copy"):
                     attrs = dict(c.spec["attrs"])
                     attrs.update({"asset_name": keystr(c.key), "group_name": "adf"})
                     if dep_strs:
                         attrs["deps"] = dep_strs
-                    adls_copies.append(attrs)
+                    (adls_copies if c.kind == "adls_copy" else file_copies).append(attrs)
                 elif c.kind in ("delete", "validate", "livy", "rest", "dynamics", "http_download"):
                     attrs = dict(c.spec["attrs"])
                     attrs.update({"asset_name": keystr(c.key), "group_name": "adf"})
@@ -2173,12 +2173,12 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                     if dep_strs:
                         attrs["deps"] = dep_strs
                     scripts.append(attrs)
-                elif c.kind in ("file_copy", "sql_file"):
+                elif c.kind == "sql_file":
                     attrs = dict(c.spec["attrs"])
                     attrs.update({"asset_key": keystr(c.key), "group_name": "adf"})
                     if dep_strs:
                         attrs["deps"] = dep_strs
-                    (file_copies if c.kind == "file_copy" else sql_files).append(attrs)
+                    sql_files.append(attrs)
                 else:
                     attrs = dict(c.spec["attrs"])
                     attrs["group_name"] = "adf"
@@ -2551,9 +2551,9 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
     for attrs in sql_copies:
         files[_home(attrs['asset_name'], f"adf_sqlcopy_{attrs['asset_name']}")] = registry_doc("SQLToDatabaseAssetComponent", attrs)
     for attrs in adls_copies:
-        files[_home(attrs['asset_name'], f"adf_adlscopy_{attrs['asset_name']}")] = registry_doc("ADLSToDatabaseAssetComponent", attrs)
+        files[_home(attrs['asset_name'], f"adf_adlscopy_{attrs['asset_name']}")] = registry_doc("ObjectStoreCopyAssetComponent", attrs)
     for attrs in file_copies:
-        files[_home(attrs['asset_key'], f"adf_filecopy_{attrs['asset_key']}")] = registry_doc("CloudStorageCopyAssetComponent", attrs)
+        files[_home(attrs['asset_name'], f"adf_filecopy_{attrs['asset_name']}")] = registry_doc("ObjectStoreCopyAssetComponent", attrs)
     for attrs in scripts:
         files[_home(attrs['asset_key'], f"adf_script_{attrs['asset_key']}")] = registry_doc("SqlAssetComponent", attrs)
     for attrs in livy_batches:
@@ -2595,7 +2595,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
     for rk, (typ, attrs) in sorted(reg_resources.items()):
         files[f"defs/{rk}_resource/defs.yaml"] = registry_doc(typ, attrs, dry=False)
     meta["component_files"] = sorted(files)
-    meta["uses"] = {"ssis": bool(ssis_pkgs), "synapse": bool(syn_ws), "sqlcopy": bool(sql_copies), "adlscopy": bool(adls_copies), "adlscopy_excel": any(a.get("file_format") == "excel" for a in adls_copies), "filecopy": bool(file_copies), "sqlfile": bool(sql_files), "filecopy_df": any(a.get("copy_mode") == "dataframe" for a in file_copies), "filecopy_s3": any(str(a.get("source_path", "")).startswith("s3") or str(a.get("sink_path", "")).startswith("s3") for a in file_copies),
+    meta["uses"] = {"ssis": bool(ssis_pkgs), "synapse": bool(syn_ws), "sqlcopy": bool(sql_copies), "adlscopy": bool(adls_copies), "adlscopy_excel": any(a.get("source_format") == "excel" for a in adls_copies), "filecopy": bool(file_copies), "sqlfile": bool(sql_files), "filecopy_df": any(a.get("dest_format") for a in file_copies), "filecopy_s3": any(str(a.get("source_url", "")).startswith("s3") or str(a.get("dest_url", "")).startswith("s3") for a in file_copies),
                     "delete": bool(deletes), "rest": bool(rest_calls), "httpdl": bool(http_downloads), "dynamics": bool(dyn_upserts), "dynamics_identity": any(r.get("auth_type") for r in dyn_resources.values()), "delete_s3": any(str(a.get("path", "")).startswith("s3") for a in deletes), "validate": bool(validations), "blobsensor": bool(blob_sensors), "eventsensor": bool(event_sensors), "script": bool(scripts), "livy": bool(livy_batches), "sproc": bool(sprocs), "flow": bool(flow_comps), "pbi": bool(pbi_comps), "fabric": bool(fabric_ws),
                     "registry_deps": sorted({d for spec, _ in reg_comps for d in spec.get("deps", [])})}
 
@@ -2976,7 +2976,7 @@ def write_project(result: Result, out_dir: Path, pkg: str, factory_name: str = "
         if uses.get("sqlcopy"):
             deps += ', "pandas"'
         if uses.get("adlscopy"):
-            deps += ', "pandas", "azure-storage-blob"' + (', "openpyxl"' if uses.get("adlscopy_excel") else "")
+            deps += ', "pandas", "fsspec", "adlfs"' + (', "openpyxl"' if uses.get("adlscopy_excel") else "")
         if uses.get("filecopy"):
             deps += ', "fsspec", "adlfs"' + (', "s3fs"' if uses.get("filecopy_s3") else "")
             if uses.get("filecopy_df"):

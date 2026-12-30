@@ -8,8 +8,8 @@ Component-backed activities (top level of the pipeline only):
   ExecuteSSISPackage        -> SsisWorkspaceComponent (declared package, no catalog needed to load)
   SynapseNotebook, SparkJob -> AzureSynapseComponent (declared notebook or Spark job definition)
   Copy, SQL to SQL          -> SQLToDatabaseAssetComponent
-  Copy, delimited text in blob or ADLS Gen2 to SQL -> ADLSToDatabaseAssetComponent (one literal file, header row, credentials the component takes)
-  Copy, same-format files in blob, ADLS Gen2 or S3 -> CloudStorageCopyAssetComponent (binary; file, folder, `*` file / folder wildcards, flatten, merge, modified window, delete after copy)
+  Copy, delimited text in blob or ADLS Gen2 to SQL -> ObjectStoreCopyAssetComponent with dest_table (one literal file, header row, credentials the component takes)
+  Copy, same-format files in blob, ADLS Gen2 or S3 -> ObjectStoreCopyAssetComponent (binary; file, folder, `*` file / folder wildcards, flatten, merge, modified window, delete after copy)
   Copy, SQL table or query to one Parquet file   -> SqlToFileAssetComponent
   Delete (blob or ADLS Gen2)                     -> FsspecDeleteAssetComponent
   Validation (blob or ADLS Gen2)                 -> WaitUntilAssetComponent (adls_path_exists)
@@ -346,6 +346,10 @@ def _ds_table(ds):
     return None, None
 
 
+_ESCAPE_NOTE = ("a quote inside a quoted value is read as two quotes; ADF's default escape character is a backslash, so for files that write \\\" set csv_escapechar "
+                "(it also drops every other backslash)")
+
+
 def _adls_credentials(ls) -> tuple[dict, str]:
     """(component credential fields, what to set) for a blob or ADLS Gen2 linked service. The export keeps the NAMES of the secret properties (their values are
     dropped), so the kind of credential is known: a SAS token, an account key or a connection string. A service principal or managed identity has no field in
@@ -366,7 +370,7 @@ def _adls_credentials(ls) -> tuple[dict, str]:
 
 
 def _adlscopy(f: Factory, a: Activity) -> Comp:
-    """Copy, delimited text in blob or ADLS Gen2 -> SQL table, as ADLSToDatabaseAssetComponent. Only what the component's fields reproduce: one literal file with a
+    """Copy, delimited text in blob or ADLS Gen2 -> SQL table, as ObjectStoreCopyAssetComponent with dest_table. Only what the component's fields reproduce: one literal file with a
     header row, insert (not upsert) into a table, no column mapping (the component renames columns but cannot drop the unmapped ones), no partition columns,
     wildcards or folder filters. Values are read as text with the dataset's null value as NULL (`read_as_text` + `null_value`, registry 0.10.207), as the
     inline copy does. Since 0.10.228 also a JSON file, read with JSON's own types (`json_native_types`; one array or one object per line is detected per file,
@@ -413,20 +417,20 @@ def _adlscopy(f: Factory, a: Activity) -> Comp:
     ls = f.linked_services.get(dsi.linked_service)
     if ls is None or ls.type not in ("AzureBlobStorage", "AzureBlobFS"):
         raise NotEligible(f"linked service {dsi.linked_service!r} is not a blob or ADLS Gen2 linked service in the export")
-    cred, cred_note = _adls_credentials(ls)
+    cred, cred_note = _blob_credentials(ls)
     sls = f.linked_services.get(dso.linked_service)
     if sls is None or sls.type not in SQL_LS:
         raise NotEligible(f"linked service {dso.linked_service!r} is not a SQL linked service in the export")
     dsch, dtab = _ds_table(dso)
     if not dtab:
         raise NotEligible("the sink dataset names no table")
-    attrs: dict = {**cred, "container_name": container, "blob_name": "/".join(x.strip("/") for x in (folder, fname) if x), "file_format": "csv",
-                   "database_url_env_var": "ADF_CONN_" + re.sub(r"\W", "_", sls.name).upper(), "table_name": dtab, "if_exists": "append", "header_row": 0,
+    attrs: dict = {"source_url": "abfs://" + "/".join(x.strip("/") for x in (container, folder, fname) if x), "source_storage_options_env_vars": _storage_env(cred),
+                   "source_format": "csv", "table_url_env_var": "ADF_CONN_" + re.sub(r"\W", "_", sls.name).upper(), "dest_table": dtab, "table_if_exists": "append", "header_row": 0,
                    "read_as_text": True, "null_value": pr.get("nullValue", "")}
     if dsch:
-        attrs["schema_name"] = dsch
+        attrs["table_schema"] = dsch
     if pre:
-        attrs["pre_copy_script"] = pre
+        attrs["table_pre_sql"] = pre
     if dsi.type in ("Json", "Excel"):
         return _adls_json_excel(a, dsi, attrs, cred_note, dso, json_paths)
     delim = pr.get("columnDelimiter", ",")
@@ -454,17 +458,17 @@ def _adlscopy(f: Factory, a: Activity) -> Comp:
     if codec not in _ADLS_CODEC:
         raise NotEligible(f"compression {pr.get('compressionCodec')!r} is not covered (gzip and bzip2 are)")
     if _ADLS_CODEC[codec]:
-        attrs["compression"] = _ADLS_CODEC[codec]
+        attrs["source_compression"] = _ADLS_CODEC[codec]
     try:
         enc = codecs.lookup(str(pr.get("encodingName") or "UTF-8").strip().lower().replace(" without bom", "")).name
     except LookupError:
         raise NotEligible(f"encoding {pr.get('encodingName')!r} is not known to Python")
     if enc != "utf-8":
         attrs["encoding"] = enc
-    notes = ["read by the registry component through the Azure Blob client, as text with the null value as NULL; pandas writes the table, so a missing table is created with text columns "
+    notes = ["read by the registry component through fsspec (adlfs), as text with the null value as NULL; pandas writes the table, so a missing table is created with text columns "
              "(ADF converts by the dataset schema) and an existing table's column types are used by the database",
-             f"credentials: set {cred_note}; an ADLS Gen2 account is reached through its blob endpoint",
-             "the component's dry_run (0.10.209) reads no credentials and downloads nothing, so the migration gate runs this asset offline; `null_value` without `read_as_text` would still infer column types, which is why both are set"]
+             f"credentials: set {cred_note}",
+             _ESCAPE_NOTE]
     return Comp("adls_copy", a.name, [], {"attrs": attrs}, notes, [dso.linked_service])
 
 
@@ -478,9 +482,9 @@ def _adls_json_excel(a: Activity, dsi, attrs: dict, cred_note: str, dso, json_pa
         codec = str(codec).lower() if codec else None
         if codec not in _ADLS_CODEC:
             raise NotEligible(f"compression {pr.get('compressionCodec')!r} is not covered (gzip and bzip2 are)")
-        attrs.update({"file_format": "json", "json_lines": "auto", "json_native_types": True})        # auto (0.10.229): a leading [ is one array, else one object per line
+        attrs.update({"source_format": "json", "json_lines": "auto", "json_native_types": True})        # auto (0.10.229): a leading [ is one array, else one object per line
         if _ADLS_CODEC[codec]:
-            attrs["compression"] = _ADLS_CODEC[codec]
+            attrs["source_compression"] = _ADLS_CODEC[codec]
         try:
             enc = codecs.lookup(str(pr.get("encodingName") or "UTF-8").strip().lower().replace(" without bom", "")).name
         except LookupError:
@@ -503,13 +507,13 @@ def _adls_json_excel(a: Activity, dsi, attrs: dict, cred_note: str, dso, json_pa
         sheet = pr.get("sheetName", pr.get("sheetIndex"))
         if sheet is not None and not isinstance(sheet, (str, int)):
             raise NotEligible("the Excel sheet is not a literal name or index")
-        attrs.update({"file_format": "excel", "header_row": 0, "read_as_text": True, "null_value": pr.get("nullValue", "")})
+        attrs.update({"source_format": "excel", "header_row": 0, "read_as_text": True, "null_value": pr.get("nullValue", "")})
         if sheet is not None:
             attrs["sheet_name"] = sheet
         what = "the sheet as text, with the null value and empty cells as NULL and pandas' missing tokens such as NA kept as text"
-    notes = [f"read by the registry component through the Azure Blob client: {what}; pandas writes the table, so a missing table is created from the frame's types "
+    notes = [f"read by the registry component through fsspec (adlfs): {what}; pandas writes the table, so a missing table is created from the frame's types "
              "and an existing table's column types are used by the database",
-             f"credentials: set {cred_note}; an ADLS Gen2 account is reached through its blob endpoint"]
+             f"credentials: set {cred_note}"]
     return Comp("adls_copy", a.name, [], {"attrs": attrs, "excel": dsi.type == "Excel"}, notes, [dso.linked_service])
 
 
@@ -521,7 +525,7 @@ _S3_LOCATION = "AmazonS3Location"
 
 
 def _blob_credentials(ls) -> tuple[dict, str]:
-    """cloud_storage_copy_asset / sql_to_file_asset / fsspec_delete_asset credential fields for a blob or ADLS Gen2 linked service (registry 0.10.227): an
+    """object_store_copy_asset / sql_to_file_asset / fsspec_delete_asset credential fields for a blob or ADLS Gen2 linked service (registry 0.10.227): an
     account key, a connection string, a SAS token or a service principal with a secret. A managed identity or a certificate has no field, so those stay inline."""
     keys = {k.lower() for k in ls.props}
     base = "ADF_ADLS_" + re.sub(r"\W", "_", ls.name).upper()
@@ -541,7 +545,7 @@ def _blob_credentials(ls) -> tuple[dict, str]:
 
 
 def _s3_credentials(ls) -> tuple[dict, str]:
-    """cloud_storage_copy_asset S3 credential fields (registry 0.10.227) for an AmazonS3 linked service: an access key and secret, plus a session token for
+    """object_store_copy_asset S3 credential fields (registry 0.10.227) for an AmazonS3 linked service: an access key and secret, plus a session token for
     temporary security credentials. With no access key in the export, ambient AWS credentials apply."""
     keys = {k.lower() for k in ls.props}
     base = "ADF_S3_" + re.sub(r"\W", "_", ls.name).upper()
@@ -581,6 +585,15 @@ def _blob_location(f: Factory, ds, side: str, *, s3_ok: bool = False):
     return ls, container, folder.strip("/"), fname, "abfs"
 
 
+def _copy_credentials(sls, sscheme: str, dls, dscheme: str) -> tuple[dict, list[str]]:
+    """({source_storage_options_env_vars, dest_storage_options_env_vars}, what to set): each side has its own credentials."""
+    c1, n1 = _store_credentials(sls, sscheme)
+    c2, n2 = _store_credentials(dls, dscheme)
+    out = {"source_storage_options_env_vars": _storage_env(c1), "dest_storage_options_env_vars": _storage_env(c2)}
+    notes = [f"credentials: set {n1}"] + ([f"sink credentials: set {n2}"] if dls.name != sls.name else [])
+    return {k: v for k, v in out.items() if v}, notes
+
+
 def _store_credentials(ls, scheme: str) -> tuple[dict, str]:
     return _s3_credentials(ls) if scheme == "s3" else _blob_credentials(ls)
 
@@ -593,7 +606,7 @@ def _fmt_sig(ds) -> tuple:
 
 
 _GLOB_UNSAFE = re.compile(r"[?\^\[\]{}]")
-_GLOB_UNSAFE_NO_Q = re.compile(r"[\^\[\]{}]")          # cloud_storage_copy_asset takes ADF's ? (zero or one character) with wildcard_question_mark (0.10.228)
+_GLOB_UNSAFE_NO_Q = re.compile(r"[\^\[\]{}]")          # object_store_copy_asset takes ADF's ? (zero or one character) with wildcard_question_mark (0.10.228)
 
 
 def _iso_literal(v, what: str) -> str:
@@ -608,7 +621,7 @@ def _iso_literal(v, what: str) -> str:
 
 
 def _file_copy(f: Factory, a: Activity) -> Comp:
-    """Copy, same-format files between blob, ADLS Gen2 and S3 -> CloudStorageCopyAssetComponent (copy_mode binary, registry 0.10.227). Covered: one literal
+    """Copy, same-format files between blob, ADLS Gen2 and S3 -> ObjectStoreCopyAssetComponent. Covered: one literal
     file, a literal folder (every file), a file-name wildcard and a folder wildcard using only `*` (fsspec's glob), with or without recursion; PreserveHierarchy,
     FlattenHierarchy and MergeFiles (delimited text and JSON, into a named sink file; a header row is kept once with `merge_skip_header_rows`); a modified-time
     window; deleteFilesAfterCompletion; account key, connection string, SAS or service-principal (secret) credentials on Azure and access-key credentials on S3.
@@ -637,22 +650,15 @@ def _file_copy(f: Factory, a: Activity) -> Comp:
     ss, ks = src.get("storeSettings") or {}, snk.get("storeSettings") or {}
     extra = sorted(k for k in ss if k not in _COPY_SRC_STORE_OK) + sorted(k for k in ks if k not in _COPY_SNK_STORE_OK)
     if extra:
-        raise NotEligible(f"store settings {', '.join(extra)} (prefixes, file lists, metadata) are not covered by cloud_storage_copy_asset")
+        raise NotEligible(f"store settings {', '.join(extra)} (prefixes, file lists, metadata) are not covered by object_store_copy_asset")
     behavior = str(ks.get("copyBehavior", "PreserveHierarchy"))
     if behavior not in ("PreserveHierarchy", "FlattenHierarchy", "MergeFiles"):
-        raise NotEligible(f"copyBehavior {behavior} is not covered by cloud_storage_copy_asset")
+        raise NotEligible(f"copyBehavior {behavior} is not covered by object_store_copy_asset")
     if any(k != "type" for k in (snk.get("formatSettings") or {})):
         raise NotEligible("sink format settings (file name prefix, rows per file) change the output files")
     sls, scont, sfold, sfile, sscheme = _blob_location(f, dsi, "source", s3_ok=True)
     dls, dcont, dfold, dfile, dscheme = _blob_location(f, dso, "sink", s3_ok=True)
-    if sls.name != dls.name and sscheme == dscheme:
-        raise NotEligible("source and sink use different linked services on the same kind of store, and cloud_storage_copy_asset takes one set of credentials per store")
-    cred, cred_note = _store_credentials(sls, sscheme)
-    notes_cred = [f"credentials: set {cred_note}"]
-    if dls.name != sls.name:
-        c2, n2 = _store_credentials(dls, dscheme)
-        cred.update(c2)
-        notes_cred.append(f"sink credentials: set {n2}")
+    creds, notes_cred = _copy_credentials(sls, sscheme, dls, dscheme)
     wild = ss.get("wildcardFileName")
     if wild is not None and (not isinstance(wild, str) or not wild or _GLOB_UNSAFE_NO_Q.search(wild)):
         raise NotEligible("the file-name wildcard uses ^ (ADF's escape) or brackets")
@@ -665,13 +671,13 @@ def _file_copy(f: Factory, a: Activity) -> Comp:
     def url(scheme, cont, fold, name=""):
         return f"{scheme}://" + "/".join(x for x in (cont, fold, name) if x)
 
-    attrs: dict = {**cred, "copy_mode": "binary"}
+    attrs: dict = {}
     many = bool(wild or wfold or not sfile)
     if behavior != "PreserveHierarchy" and not many:
         behavior = "PreserveHierarchy"                                         # one file: flatten and merge change nothing
     if many:
         # wildcardFolderPath replaces the dataset's folder: the pattern is matched under the container (as the inline copy does)
-        attrs.update({"source_path": url(sscheme, scont, "" if wfold else sfold), "wildcard": wild or "*", "recursive": bool(ss.get("recursive", True))})
+        attrs.update({"source_url": url(sscheme, scont, "" if wfold else sfold), "wildcard": wild or "*", "recursive": bool(ss.get("recursive", True))})
         if wfold:
             attrs["wildcard_folder"] = wfold.strip("/")
         if "?" in (wild or "") + (wfold or ""):
@@ -683,7 +689,7 @@ def _file_copy(f: Factory, a: Activity) -> Comp:
                 raise NotEligible(f"MergeFiles of {fam} files is not a byte concatenation, so it stays inline")
             if not dfile:
                 raise NotEligible("MergeFiles into a sink that names no file (ADF generates the name) stays inline")
-            attrs.update({"sink_path": url(dscheme, dcont, dfold, dfile), "copy_behavior": "merge"})
+            attrs.update({"dest_url": url(dscheme, dcont, dfold, dfile), "copy_behavior": "merge"})
             if fam == "DelimitedText" and dsi.props.get("firstRowAsHeader") is True:
                 attrs["merge_skip_header_rows"] = True
                 what += f", merged in path order into {dfile} with the first file's header row only (merge_skip_header_rows)"
@@ -692,7 +698,7 @@ def _file_copy(f: Factory, a: Activity) -> Comp:
         else:
             if dfile:
                 raise NotEligible("several files are copied to one named sink file")
-            attrs["sink_path"] = url(dscheme, dcont, dfold)
+            attrs["dest_url"] = url(dscheme, dcont, dfold)
             if behavior == "FlattenHierarchy":
                 attrs.update({"copy_behavior": "flatten", "flatten_name_conflict": "rename"})
                 what += (", each written at the sink folder's root under its own name; files sharing a name are renamed <stem>_<8 hex><ext> "
@@ -700,9 +706,9 @@ def _file_copy(f: Factory, a: Activity) -> Comp:
             else:
                 what += ", to the same relative path"
     else:
-        attrs.update({"source_path": url(sscheme, scont, sfold, sfile), "sink_path": url(dscheme, dcont, dfold, dfile or sfile)})
+        attrs.update({"source_url": url(sscheme, scont, sfold, sfile), "dest_url": url(dscheme, dcont, dfold, dfile or sfile)})
         what = "one file"
-    notes = [f"runs as cloud_storage_copy_asset (copy_mode binary): {what}, byte for byte through fsspec; ADF's file-level checks, logging and the activity output (filesWritten) are not reproduced"]
+    notes = [f"runs as object_store_copy_asset: {what}, byte for byte through fsspec; ADF's file-level checks, logging and the activity output (filesWritten) are not reproduced"]
     for k, fld in (("modifiedDatetimeStart", "modified_after"), ("modifiedDatetimeEnd", "modified_before")):
         if ss.get(k):
             if not many:
@@ -711,15 +717,24 @@ def _file_copy(f: Factory, a: Activity) -> Comp:
     if attrs.get("modified_after") or attrs.get("modified_before"):
         notes.append("only files last modified in [modifiedDatetimeStart, modifiedDatetimeEnd) are copied (UTC; a naive time is UTC)")
     if ss.get("deleteFilesAfterCompletion") is True:
-        attrs["delete_source_after_copy"] = True
+        attrs["after_transfer"] = "delete"
         notes.append("deleteFilesAfterCompletion: the source files are deleted once every file was copied (ADF deletes each file after it is copied, so a failed run "
                      "here deletes nothing, where ADF may already have deleted some)")
     elif ss.get("deleteFilesAfterCompletion") not in (None, False):
         raise NotEligible("deleteFilesAfterCompletion is an expression")
+    attrs.update(creds)
     return Comp("file_copy", a.name, [], {"attrs": attrs}, notes + notes_cred, sorted({sls.name, dls.name}))
 
 
 _DELETE_STORE_OK = {"type", "recursive", "wildcardFileName", "modifiedDatetimeStart", "modifiedDatetimeEnd", "maxConcurrentConnections", "disableMetricsCollection"}
+
+
+_S3_OPTION = {"s3_access_key_id_env_var": "key", "s3_secret_access_key_env_var": "secret", "s3_session_token_env_var": "token"}
+
+
+def _storage_env(cred: dict) -> dict:
+    """Credential fields as object_store_copy_asset takes them: {fsspec storage option: env var name}."""
+    return {{**_ADLFS_OPTION, **_S3_OPTION}[k]: v for k, v in cred.items()}
 
 
 _ADLFS_OPTION = {"azure_account_name_env_var": "account_name", "azure_account_key_env_var": "account_key", "azure_sas_token_env_var": "sas_token",
@@ -1028,7 +1043,7 @@ _ROW_DELIMS = {"\n": "lf", "\r\n": "crlf", "\r": "cr"}
 
 
 def _csv_to_parquet(f: Factory, a: Activity) -> Comp:
-    """Copy, a format conversion between blob, ADLS Gen2 and S3 -> CloudStorageCopyAssetComponent copy_mode dataframe. Sources: delimited text (read as text,
+    """Copy, a format conversion between blob, ADLS Gen2 and S3 -> ObjectStoreCopyAssetComponent with dest_format. Sources: delimited text (read as text,
     the dataset's null value as NULL: `read_as_text`, `null_value`; a file without a header row gets ADF's Prop_0, Prop_1, ... names through
     `headerless_column_prefix`) and Parquet. Sinks: Parquet, delimited text (the dataset's delimiter, quote, header, row delimiter, null value and encoding
     through the 0.10.228 `sink_csv_*` options) and JSON (one object per line or an array, written as `adf_copy_convert` writes it). One named file, or every
@@ -1061,8 +1076,6 @@ def _csv_to_parquet(f: Factory, a: Activity) -> Comp:
         raise NotEligible("deleteFilesAfterCompletion on a conversion is not covered")
     sls, scont, sfold, sfile, sscheme = _blob_location(f, dsi, "source", s3_ok=True)
     dls, dcont, dfold, dfile, dscheme = _blob_location(f, dso, "sink", s3_ok=True)
-    if sls.name != dls.name and sscheme == dscheme:
-        raise NotEligible("source and sink use different linked services on the same kind of store, and cloud_storage_copy_asset takes one set of credentials per store")
     wild = ss.get("wildcardFileName")
     if wild is None and sfile and ("*" in sfile or "?" in sfile):
         wild, sfile = sfile, ""
@@ -1081,13 +1094,8 @@ def _csv_to_parquet(f: Factory, a: Activity) -> Comp:
         except LookupError:
             raise NotEligible(f"encoding {ds.props.get('encodingName')!r} is not known to Python")
 
-    cred, cred_note = _store_credentials(sls, sscheme)
-    notes = [f"credentials: set {cred_note}"]
-    if dls.name != sls.name:
-        c2, n2 = _store_credentials(dls, dscheme)
-        cred.update(c2)
-        notes.append(f"sink credentials: set {n2}")
-    attrs: dict = {**cred, "copy_mode": "dataframe"}
+    creds, notes = _copy_credentials(sls, sscheme, dls, dscheme)
+    attrs: dict = {}
     pr = dsi.props
     if dsi.type == "DelimitedText":
         if str(pr.get("compressionCodec") or "none").lower() != "none":
@@ -1117,43 +1125,46 @@ def _csv_to_parquet(f: Factory, a: Activity) -> Comp:
         pcodec = str(po.get("compressionCodec") or "snappy").lower()
         if pcodec not in ("snappy", "gzip"):
             raise NotEligible(f"Parquet compression {po.get('compressionCodec')!r} is not covered (snappy and gzip are)")
-        attrs.update({"sink_format": "parquet", "sink_compression": pcodec})
+        attrs.update({"dest_format": "parquet", "compression": pcodec})
     else:
         if str(po.get("compressionCodec") or "none").lower() != "none":
             raise NotEligible("a compressed sink is not covered")
         if dso.type == "Json":
             if enc_of(dso) != "utf-8":
-                raise NotEligible("a JSON sink in an encoding other than UTF-8 is not covered (sink_encoding is for CSV)")
+                raise NotEligible("a JSON sink in an encoding other than UTF-8 is not covered (dest_encoding is for CSV)")
             arr = str((snk.get("formatSettings") or {}).get("filePattern", "setOfObjects")).lower() == "arrayofobjects"
-            attrs["sink_format"] = "json" if arr else "jsonl"
+            attrs["dest_format"] = "json" if arr else "jsonl"
         else:
             delim, quote = po.get("columnDelimiter", ","), po.get("quoteChar", '"')
             rd = po.get("rowDelimiter") or "\r\n"
             if not isinstance(delim, str) or len(delim) != 1 or not isinstance(quote, str) or len(quote) != 1 or rd not in _ROW_DELIMS:
                 raise NotEligible("the sink's delimiter, quote or row delimiter is not one the component's writer takes")
-            attrs.update({"sink_format": "csv", "sink_csv_line_terminator": _ROW_DELIMS[rd], "sink_null_value": po.get("nullValue", "")})
+            attrs.update({"dest_format": "csv", "dest_csv_line_terminator": _ROW_DELIMS[rd], "dest_null_value": po.get("nullValue", "")})
             if po.get("firstRowAsHeader") is not True:
-                attrs["sink_csv_header"] = False
+                attrs["dest_csv_header"] = False
             if delim != ",":
-                attrs["sink_csv_delimiter"] = delim
+                attrs["dest_csv_delimiter"] = delim
             if quote != '"':
-                attrs["sink_csv_quotechar"] = quote
+                attrs["dest_csv_quotechar"] = quote
             if enc_of(dso) != "utf-8":
-                attrs["sink_encoding"] = enc_of(dso)
+                attrs["dest_encoding"] = enc_of(dso)
     ext = {"Parquet": ".parquet", "DelimitedText": ".csv", "Json": ".json"}[dso.type]          # runtime._EXT, the inline names
     if many:
-        attrs.update({"source_path": f"{sscheme}://" + "/".join(x for x in (scont, sfold) if x), "wildcard": wild or "*", "recursive": recursive,
-                      "sink_path": f"{dscheme}://" + "/".join(x for x in (dcont, dfold) if x)})
-        if ext != {"parquet": ".parquet", "csv": ".csv", "json": ".json", "jsonl": ".jsonl"}[attrs["sink_format"]]:
-            attrs["sink_file_naming"] = ext                                    # 0.10.229: the extension the inline conversion (and the dataset's format) uses
+        attrs.update({"source_url": f"{sscheme}://" + "/".join(x for x in (scont, sfold) if x), "wildcard": wild or "*", "recursive": recursive,
+                      "dest_url": f"{dscheme}://" + "/".join(x for x in (dcont, dfold) if x)})
+        if ext != {"parquet": ".parquet", "csv": ".csv", "json": ".json", "jsonl": ".jsonl"}[attrs["dest_format"]]:
+            attrs["dest_file_naming"] = ext                                    # 0.10.229: the extension the inline conversion (and the dataset's format) uses
         what = f"every file matching {wild or '*'}" + (" (and in subfolders)" if recursive else "") + f", each written as <stem>{ext} at the same relative path"
     else:
         out = dfile or (sfile.rsplit(".", 1)[0] + ext)
-        attrs.update({"source_path": f"{sscheme}://" + "/".join(x for x in (scont, sfold, sfile) if x),
-                      "sink_path": f"{dscheme}://" + "/".join(x for x in (dcont, dfold, out) if x)})
+        attrs.update({"source_url": f"{sscheme}://" + "/".join(x for x in (scont, sfold, sfile) if x),
+                      "dest_url": f"{dscheme}://" + "/".join(x for x in (dcont, dfold, out) if x)})
         what = f"{sfile}, written as {out}"
-    notes.insert(0, f"runs as cloud_storage_copy_asset (copy_mode dataframe): {what}; delimited text is read as text (the null value as NULL), as the inline conversion reads it")
-    return Comp("file_copy", a.name, [], {"attrs": attrs}, notes, [sls.name, dls.name])
+    notes.insert(0, f"runs as object_store_copy_asset (dest_format): {what}; delimited text is read as text (the null value as NULL), as the inline conversion reads it")
+    if dsi.type == "DelimitedText":
+        notes.append(_ESCAPE_NOTE)
+    attrs.update(creds)
+    return Comp("file_copy", a.name, [], {"attrs": attrs}, notes, sorted({sls.name, dls.name}))
 
 
 _PARQUET_CODEC = {None: "snappy", "": "snappy", "snappy": "snappy", "gzip": "gzip", "none": None}
@@ -2197,7 +2208,7 @@ def component_for(f: Factory, a: Activity, pipe_slug: str, shared: dict) -> Comp
     else:
         c = _adlscopy(f, a) if st in ("DelimitedTextSource", "JsonSource", "ExcelSource") else _sqlcopy(f, a)
     c.key = [f"{pipe_slug}_{_slug(a.name)}"]
-    c.spec["attrs"]["asset_key" if c.kind in ("file_copy", "sql_file") else "asset_name"] = c.key[0]
+    c.spec["attrs"]["asset_key" if c.kind == "sql_file" else "asset_name"] = c.key[0]
     return c
 
 
