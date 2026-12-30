@@ -16,7 +16,7 @@ _TOP = re.compile(r"^/[A-Za-z0-9_ ]+$")
 
 ORIGINS = {
     "TableJdbcDSource": "SlingReplicationAssetComponent or SQLToDatabaseAssetComponent (lands the tables in the warehouse)",
-    "AmazonS3DSource": "S3ToDatabaseAssetComponent with s3_monitor",
+    "AmazonS3DSource": "ObjectStoreCopyAssetComponent (source_url s3://..., dest_table) with s3_monitor",
     "ForceDSource": "SalesforceIngestionComponent",
     "MultiKafkaDSource": "KafkaToDatabaseAssetComponent with kafka_monitor",
     "KafkaDSource": "KafkaToDatabaseAssetComponent with kafka_monitor",
