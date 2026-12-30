@@ -121,8 +121,12 @@ def test_expression_functions_and_comparisons(sdc):
         {"fieldToSet": "/mod", "expression": "${record:value('/n') % 2}"},
         {"fieldToSet": "/intdiv", "expression": "${record:value('/n') div 2}"},
         {"fieldToSet": "/nullcat", "expression": "${str:concat(record:value('/nope'), 'x')}"},
-        {"fieldToSet": "/strnum", "expression": "${record:value('/a') + 1}"},
     ]})
+
+
+def test_arithmetic_on_a_text_field(sdc):
+    """On its own: a text that is not a number is a record error, and inside the case above it sent every record to error on both sides, which compared nothing."""
+    same(sdc, "ExpressionDProcessor", {"expressionProcessorConfigs": [{"fieldToSet": "/strnum", "expression": "${record:value('/a') + 1}"}]})
 
 
 def test_field_remover_keep_remove_nested(sdc):

@@ -81,9 +81,11 @@ def parse_pipeline(cfg: dict, source: str, product_hint: str = "") -> Pipeline:
         v = top.get(key)
         parts = str(v).split("::") if v else []
         return parts[1].rsplit("_", 1)[-1] if len(parts) > 1 else ""
-    title = cfg.get("title") or cfg.get("pipelineId") or Path(source).stem
+    info = cfg.get("info") if isinstance(cfg.get("info"), dict) else {}
+    pid = cfg.get("pipelineId") or info.get("pipelineId")
+    title = str(cfg.get("title") or info.get("title") or info.get("name") or pid or Path(source).stem)          # older exports keep the name in `info` only
     return Pipeline(
-        id=str(cfg.get("pipelineId") or title), title=title, description=cfg.get("description") or "", product=product,
+        id=str(pid or title), title=title, description=cfg.get("description") or "", product=product,
         execution_mode=mode, constants=consts, secret_constants=secrets, stages=stages,
         error_stage=short("badRecordsHandling"), start_event_stage=short("startEventStage"), stop_event_stage=short("stopEventStage"),
         source=source, notes=[],

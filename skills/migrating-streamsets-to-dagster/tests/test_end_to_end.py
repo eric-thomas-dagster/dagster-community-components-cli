@@ -33,7 +33,7 @@ def test_disbursed_pipeline_moves_the_data_and_retires_older_rows(project, tmp_p
         c.execute(sa.text("CREATE TABLE aws_sales (line_item_number TEXT, amount REAL, effective_date TEXT, current INTEGER)"))
         c.execute(sa.text("INSERT INTO aws_sales VALUES ('old', 1.5, '2020-01-01', 1)"))
     s3 = FakeS3().install(monkeypatch)
-    s3.put("aws-marketplace-cas-bucket", "aws-marketplace-cas/sales_2020-01-02.csv", b"Line Item #,Amount\nA1,12.50\nA2,7\n")
+    s3.put("aws-marketplace-cas-bucket", "aws-marketplace-cas/sales_2020-01-02.csv", b"Report\nLine Item #,Amount\nA1,12.50\nA2,7\n")
     monkeypatch.setenv("SDC_SQLALCHEMY_URL_JDBCQUERY_01", url)
     monkeypatch.setenv("SDC_SQLALCHEMY_URL_JDBCPRODUCER_01", url)
 

@@ -24,11 +24,12 @@ REGISTRY_BASE, REGISTRY_NEXT = "0.10.206", "0.10.229"
 REGISTRY_CDC = "0.10.232"         # cdc_events_to_dataframe, mysql_cdc_monitor initial_offset / ignore_table_patterns / parquet transport, hive_table_sync (templates #196, #204)
 REGISTRY_RULES = "0.10.230"          # automation_condition_applicator: preset rules take allow_selection (templates PR #167)
 # The newest dagster-community-components release on PyPI. Raise it when a release lands: options gated on a later release switch on then.
-REGISTRY_RELEASED = "0.10.237"
+REGISTRY_RELEASED = "0.10.321"
 # 0.10.234 (templates #229, #239, #256): xml_parser `flatten_leaves` (the generic name of `streamsets_flatten`, now a deprecated alias),
 # cdc_events_to_dataframe `metadata_prefix` / `on_metadata_collision` and nullable Int64 columns, dataframe_to_parquet `{run_id}` in file_path.
 REGISTRY_234 = "0.10.234"
 REGISTRY_GENERIC_NAMES = REGISTRY_234
+REGISTRY_CASSANDRA = "0.10.321"      # cassandra_writer null_values: keep, UUID text converted to a uuid column (templates PR #657)
 # The prefix the MySQL Binary Log route gives cdc_events_to_dataframe's metadata columns, so a source column named `table` or `schema` is kept.
 CDC_META_PREFIX = "_sdc_"
 
@@ -42,7 +43,7 @@ OP_COLUMN = "__sdc_operation_type"
 # origins that never finish on their own: the pipeline is a continuous stream, not a batch
 STREAMING_ORIGINS = {
     "MysqlDSource": "MySQL binary-log CDC", "OracleCDCDSource": "Oracle CDC", "PostgreSQLCDCDSource": "PostgreSQL CDC",
-    "SQLServerCDCDSource": "SQL Server CDC", "MongoDBOplogDSource": "MongoDB oplog", "KafkaDSource": "Kafka consumer",
+    "SQLServerCDCDSource": "SQL Server CDC", "MongoDBOplogDSource": "MongoDB oplog",
     "KafkaMultiDSource": "Kafka multi-topic consumer", "KinesisDSource": "Kinesis consumer", "JmsDSource": "JMS consumer",
     "MqttClientDSource": "MQTT subscriber", "RabbitDSource": "RabbitMQ consumer", "PulsarDSource": "Pulsar consumer",
     "HttpServerDSource": "HTTP server", "WebSocketServerDSource": "WebSocket server", "RestServiceDSource": "REST service",
@@ -50,13 +51,14 @@ STREAMING_ORIGINS = {
     "TcpServerDSource": "TCP server", "UDPDSource": "UDP source", "CoapServerDSource": "CoAP server",
 }
 # origins that poll forever in StreamSets but can be read as one batch of what exists when the run starts
-BATCHED_CONTINUOUS = {"ElasticsearchDSource": "Elasticsearch", "MongoDBDSource": "MongoDB", "HttpClientDSource": "HTTP client (polling)", "SpoolDirDSource": "Directory", "JythonDSource": "Jython scripting", "FileTailDSource": "File tail", "MultiKafkaDSource": "Kafka consumer"}
+BATCHED_CONTINUOUS = {"ElasticsearchDSource": "Elasticsearch", "MongoDBDSource": "MongoDB", "HttpClientDSource": "HTTP client (polling)", "SpoolDirDSource": "Directory", "JythonDSource": "Jython scripting", "FileTailDSource": "File tail", "MultiKafkaDSource": "Kafka consumer", "KafkaDSource": "Kafka consumer (single topic)"}
 SCRIPTS = {"GroovyDSource": "Groovy", "JavaScriptDSource": "JavaScript"}
 SUGGEST = {
     "HdfsDTarget": "write to object storage (fsspec) or load the warehouse directly; Hadoop is usually being retired in the same move",
     "HiveMetadataDProcessor": "Hive drift handling belongs to the warehouse load; replace it with a schema-sync step",
     "HiveMetastoreDTarget": "see HiveMetadataDProcessor", "HiveQueryDExecutor": "run the query through the warehouse resource",
-    "KafkaDSource": "use the registry's KafkaToDatabaseAssetComponent with kafka_monitor, or keep the stream in StreamSets",
+    "CassandraDTarget": "the registry's cassandra_writer runs it when it is the pipeline's only destination, with a literal table and field mappings and no TLS. Written by hand: leave "
+                        "null and missing fields out of each INSERT, because writing a null deletes the stored value (cassandra_writer needs null_values: keep for that)",
 }
 
 
@@ -145,6 +147,20 @@ def _delimited(c: dict) -> tuple[str, bool, str]:
     if delim is None:
         raise _Stub(f"CSV file format {ff} is not translated")
     return fmt, (_pick(c, "csvHeader") or "NO_HEADER") == "WITH_HEADER", delim
+
+
+def _csv(c: dict) -> str:
+    """The `csv=` argument of a text origin: the delimited-reading settings that differ from the runtime's defaults."""
+    if (_pick(c, "dataFormat") or "DELIMITED") != "DELIMITED":
+        return ""
+    limit = _pick(c, "csvMaxObjectLen")
+    o = {"skip_header": (_pick(c, "csvHeader") or "") == "IGNORE_HEADER", "extra": bool(_pick(c, "csvAllowExtraColumns")), "skip_lines": int(_pick(c, "csvSkipStartLines") or 0),
+         "null": (_pick(c, "nullConstant") or "\\N") if _pick(c, "parseNull") else None, "limit": 1024 if limit in (None, "") else max(int(limit), 0)}
+    unset = {"skip_header": False, "extra": False, "skip_lines": 0, "null": None, "limit": 1024}
+    o = {k: v for k, v in o.items() if v != unset[k]}
+    if o.get("extra") and (_pick(c, "csvExtraColumnPrefix") or "_extra_") != "_extra_":
+        raise _Stub("extra columns with a prefix other than _extra_ are not translated")
+    return f", csv={o!r}" if o else ""
 
 
 def _err(s: Stage) -> str:
@@ -285,7 +301,7 @@ def emit(p: Pipeline, s: Stage, files: dict | None = None) -> tuple[str, list[st
         ev = f", events={s.events!r}" if s.events else ", events=[]"
         return (f"rt.s3_origin(run, {I}, {_el(_pick(c, 'bucket'))}, {_el(prefix)}, {_pick(c, 'prefixPattern') or '*'!r}, "
                 f"{fmt!r}, header={(_pick(c, 'csvHeader') or '') == 'WITH_HEADER'}, delimiter={delim!r}, outputs={s.outputs!r}{ev}"
-                f", batch={int(_pick(c, 'maxBatchSize') or 1000)}{keyfn}{epfn})"), n
+                f", batch={int(_pick(c, 'maxBatchSize') or 1000)}{keyfn}{epfn}{_csv(c)})"), n
 
     if cls == "TableJdbcDSource":
         tcs = _rows(c.get("tableJdbcConfigBean.tableConfigs"))
@@ -419,19 +435,27 @@ def emit(p: Pipeline, s: Stage, files: dict | None = None) -> tuple[str, list[st
         if not q:
             raise _Stub("no lookup query")
         rows = _rows(_pick(c, "columnMappings"))
-        maps = []
+        maps, defaults = [], {}
         for r in rows:
             if r.get("columnName") or r.get("field"):
                 if not (r.get("columnName") and r.get("field")):
                     raise _Stub("a column mapping without both a column and a field is not translated")
                 maps.append((r["columnName"], r["field"]))
+                t = r.get("dataType") or "USE_COLUMN_TYPE"
+                if t != "USE_COLUMN_TYPE":
+                    from .runtime import _to_type
+                    if t not in ("BOOLEAN", "SHORT", "INTEGER", "LONG", "DOUBLE", "STRING"):
+                        raise _Stub(f"a lookup column converted to {t} is not translated")
+                    defaults[r["columnName"]] = _to_type(str(r.get("defaultValue") or ""), t)
+                    n.append(f"column {r['columnName']} has a data type: its default is used when no row is found (in place of the missing-row setting); a value that is found keeps the database's type")
         multi = _pick(c, "multipleValuesBehavior") or "FIRST_ONLY"
         miss = _pick(c, "missingValuesBehavior") or "PASS_RECORD_ON"
         if multi not in ("FIRST_ONLY", "SPLIT_INTO_MULTIPLE_RECORDS", "ALL_AS_LIST") or miss not in ("PASS_RECORD_ON", "SEND_TO_ERROR"):
             raise _Stub(f"lookup behaviors {multi}/{miss} are not translated")
-        n.append("column mappings use columnName and field (property names checked against Data Collector 6.4.1); no mapping means every column to a same-named field")
+        n.append("column mappings use columnName and field (property names checked against Data Collector 6.4.1); a column without a mapping goes to a same-named field, over one that is already there")
         n.append("record values are substituted into the SQL text, exactly as StreamSets does: the query is only as safe as its inputs. A cache setting is not applied")
-        return f"rt.jdbc_lookup(run, {I}, {_url(s, 'hikariConfigBean')}, {_el(q)}, {maps!r}, {multi!r}, {miss!r}, {lanes}{err}{pre})", n
+        extra = f", defaults={defaults!r}" if defaults else ""
+        return f"rt.jdbc_lookup(run, {I}, {_url(s, 'hikariConfigBean')}, {_el(q)}, {maps!r}, {multi!r}, {miss!r}{extra}, {lanes}{err}{pre})", n
 
     if cls == "DevSimulatorDSource":
         if (c.get("basicConfig.inputDataFormat") or "") != "AS_DELIMITED":
@@ -527,7 +551,8 @@ def emit(p: Pipeline, s: Stage, files: dict | None = None) -> tuple[str, list[st
         fmt = c.get("dataFormat") or "JSON"
         if fmt not in ("JSON", "DELIMITED"):
             raise _Stub(f"raw data format {fmt} is not translated")
-        return f"rt.raw_data_origin(run, {I}, {str(c.get('rawData') or '')!r}, {fmt!r}, outputs={s.outputs!r}, events={s.events!r})", n
+        opts = f", header={_delimited(c)[1]}, delimiter={_delimited(c)[2]!r}{_csv(c)}" if fmt == "DELIMITED" else ""
+        return f"rt.raw_data_origin(run, {I}, {str(c.get('rawData') or '')!r}, {fmt!r}{opts}, outputs={s.outputs!r}, events={s.events!r})", n
 
     if cls == "GeolocationDProcessor":
         dbs = _rows(c.get("dbConfigs")) or ([{"geoIP2DBFile": c["geoIP2DBFile"], "geoIP2DBType": "CITY"}] if c.get("geoIP2DBFile") else [])
@@ -562,6 +587,21 @@ def emit(p: Pipeline, s: Stage, files: dict | None = None) -> tuple[str, list[st
                 f"{list(c.get('conf.topicList') or [])!r}, {c.get('conf.kafkaAutoOffsetReset') or 'EARLIEST'!r}, {int(c.get('conf.maxBatchSize') or 1000)}, "
                 f"{int(c.get('conf.batchWaitTime') or 2000)}, outputs={s.outputs!r}, events={s.events!r})"), n
 
+    if cls == "KafkaDSource":
+        broker, topic = _pick(c, "metadataBrokerList"), c.get("kafkaConfigBean.topic")
+        if (c.get("kafkaConfigBean.dataFormat") or "JSON") != "JSON" or (c.get("kafkaConfigBean.keyCaptureMode") or "NONE") != "NONE":
+            raise _Stub("Kafka consumer is translated for JSON values without key capture")
+        if not broker or not topic or _dyn(broker) or _dyn(topic):
+            raise _Stub("no literal topic or broker list")
+        reset = c.get("kafkaConfigBean.kafkaAutoOffsetReset") or "EARLIEST"
+        if reset not in ("EARLIEST", "LATEST"):
+            raise _Stub(f"auto offset reset {reset} is not translated")
+        n.append("a Kafka consumer runs forever in StreamSets; here one run reads from the group's committed offsets until nothing more arrives, and commits only after the run succeeds. Schedule the asset (or drive it with the registry's kafka_monitor)")
+        n.append("values that are not valid JSON are counted as error records; extra Kafka configuration properties and security settings are not applied. If the group's offsets were kept in ZooKeeper (a very "
+                 "old broker), the first run starts at the auto offset reset position")
+        return (f"rt.kafka_origin(run, {I}, {broker!r}, {c.get('kafkaConfigBean.consumerGroup') or 'streamsetsDataCollector'!r}, [{topic!r}], {reset!r}, "
+                f"{int(c.get('kafkaConfigBean.maxBatchSize') or 1000)}, {int(c.get('kafkaConfigBean.maxWaitTime') or 2000)}, outputs={s.outputs!r}, events={s.events!r})"), n
+
     if cls == "KafkaDTarget":
         if (c.get("conf.dataFormat") or "JSON") != "JSON":
             raise _Stub("Kafka producer is translated for JSON values")
@@ -584,7 +624,7 @@ def emit(p: Pipeline, s: Stage, files: dict | None = None) -> tuple[str, list[st
         ev = f", events={s.events!r}" if s.events else ", events=[]"
         return (f"rt.spooldir_origin(run, {I}, {c.get('conf.spoolDir')!r}, {c.get('conf.filePattern') or '*'!r}, {fmt!r}, header={header}, "
                 f"delimiter={delim!r}, outputs={s.outputs!r}{ev}, batch={int(c.get('conf.batchSize') or 1000)}, "
-                f"order={'TIMESTAMP' if c.get('conf.useLastModified') == 'TIMESTAMP' else 'LEXICOGRAPHICAL'!r}, log_mode={_log_mode(c) if fmt == 'LOG' else ''!r})"), n
+                f"order={'TIMESTAMP' if c.get('conf.useLastModified') == 'TIMESTAMP' else 'LEXICOGRAPHICAL'!r}, log_mode={_log_mode(c) if fmt == 'LOG' else ''!r}{_csv(c)})"), n
 
     if cls == "ForceDSource":
         if not c.get("forceConfig.queryExistingData"):
@@ -613,6 +653,7 @@ def emit(p: Pipeline, s: Stage, files: dict | None = None) -> tuple[str, list[st
     if cls == "FieldTypeConverterDProcessor":
         if (c.get("convertBy") or "BY_FIELD") != "BY_FIELD":
             raise _Stub("converting by type is not translated (by field is)")
+        from .runtime import NAMED_DATE_FORMATS
         rules = []
         for r in _rows(c.get("fieldTypeConverterConfigs")):
             t = r.get("targetType")
@@ -622,15 +663,21 @@ def emit(p: Pipeline, s: Stage, files: dict | None = None) -> tuple[str, list[st
                 if "*" in f and f != "/*":
                     raise _Stub(f"field pattern {f!r} is not translated (exact paths and /* are)")
             if t in ("DATE", "DATETIME"):
-                from .runtime import NAMED_DATE_FORMATS
                 df = r.get("dateFormat")
                 jf = r.get("otherDateFormat") if df == "OTHER" else NAMED_DATE_FORMATS.get(df)
                 if not jf:
                     raise _Stub(f"date format {df} is not translated")
                 rules.append((list(r.get("fields") or []), t, jf))
             else:
-                rules.append((list(r.get("fields") or []), t))
-        n.append("locale, scale and rounding settings are not applied; DATE and DATETIME both give a datetime (no time zone unless the pattern has one)")
+                df = r.get("dateFormat") if t == "STRING" else None
+                jf = r.get("otherDateFormat") if df == "OTHER" else NAMED_DATE_FORMATS.get(df)          # used when the field holds a date
+                rules.append((list(r.get("fields") or []), t, *([jf] if jf else [])))
+            empty = r.get("inputFieldEmpty") or "ERROR"
+            if empty not in ("ERROR", "NULL", "DELETE", "IGNORE"):
+                raise _Stub(f"empty-field setting {empty} is not translated")
+            if empty != "ERROR" and t not in ("STRING", "BOOLEAN"):
+                rules[-1] = (*rules[-1], *([None] * (3 - len(rules[-1]))), empty)
+        n.append("text is read as an English-locale Java NumberFormat reads it (the leading number); locale, scale and rounding settings are not applied; DATE and DATETIME both give a datetime (no time zone unless the pattern has one)")
         return f"rt.field_type_converter(run, {I}, {rules!r}, {lanes}{err}{pre})", n
 
     if cls == "FieldRenamerDProcessor":
@@ -675,10 +722,17 @@ def emit(p: Pipeline, s: Stage, files: dict | None = None) -> tuple[str, list[st
         if (c.get("configs.compression") or "NONE") != "NONE" or (c.get("configs.fileType") or "TEXT") != "TEXT":
             raise _Stub("compressed output and sequence files are not translated")
         ff = _pick(c, "csvFileFormat") or "CSV"
-        delim = {"CSV": ",", "TDF": "\t", "CUSTOM": _pick(c, "csvCustomDelimiter") or ","}.get(ff, ",")
+        delim = {"CSV": ",", "RFC4180": ",", "EXCEL": ",", "TDF": "\t", "CUSTOM": _pick(c, "csvCustomDelimiter") or ","}.get(ff)
+        if delim is None:
+            if fmt == "DELIMITED":
+                raise _Stub(f"CSV file format {ff} is not translated")
+            delim = ","
+        repl = _pick(c, "csvReplaceNewLinesString")
+        opts = (f", suffix={c['configs.fileNameSuffix']!r}" if c.get("configs.fileNameSuffix") else "") + (
+            f", newline={' ' if repl is None else repl!r}" if fmt == "DELIMITED" and _pick(c, "csvReplaceNewLines") else "")
         n.append("file rolling (size/time) and late-record handling are not applied: one file per directory per run")
-        return (f"rt.local_fs_target(run, {I}, {_el(c.get('configs.dirPathTemplate'))}, {c.get('configs.uniquePrefix') or 'sdc'!r}, {fmt!r}, "
-                f"header={(_pick(c, 'csvHeader') or 'NO_HEADER') == 'WITH_HEADER'}, delimiter={delim!r}, text_path={_pick(c, 'textFieldPath') or '/text'!r}, "
+        return (f"rt.local_fs_target(run, {I}, {_el(c.get('configs.dirPathTemplate'))}, {('sdc' if c.get('configs.uniquePrefix') is None else c['configs.uniquePrefix'])!r}, {fmt!r}, "
+                f"header={(_pick(c, 'csvHeader') or 'NO_HEADER') == 'WITH_HEADER'}, delimiter={delim!r}, text_path={_pick(c, 'textFieldPath') or '/text'!r}{opts}, "
                 f"{_lanes(s).split(', outputs')[0]}{err}{pre})"), n
 
     if cls == "SnowflakeDTarget":
@@ -781,8 +835,8 @@ def emit(p: Pipeline, s: Stage, files: dict | None = None) -> tuple[str, list[st
         n.append("an HTTP polling origin polls forever (every conf.pollingInterval); here one run makes one request. Schedule the asset at the polling interval")
         n.append("retry/backoff, TLS and proxy settings are not applied")
         fmt = c.get("conf.dataFormat") or "JSON"
-        return (f"rt.http_origin(run, {I}, {_el(c.get('conf.resourceUrl'))}, {method!r}, {afn}, {fmt!r}, {(_pick(c, 'csvHeader') or 'NO_HEADER') != 'NO_HEADER'}, "
-                f"{(_pick(c, 'csvCustomDelimiter') or ',')!r}, outputs={s.outputs!r}, events={s.events!r})"), n
+        return (f"rt.http_origin(run, {I}, {_el(c.get('conf.resourceUrl'))}, {method!r}, {afn}, {fmt!r}, {(_pick(c, 'csvHeader') or 'NO_HEADER') == 'WITH_HEADER'}, "
+                f"{(_pick(c, 'csvCustomDelimiter') or ',')!r}{_csv(c) if fmt == 'DELIMITED' else ''}, outputs={s.outputs!r}, events={s.events!r})"), n
 
     if cls == "JdbcDSource":
         attrs, why = _jdbc_query_consumer(s)
@@ -1163,6 +1217,24 @@ def _split_sink(p: Pipeline, order: list) -> tuple | None:
             return None
         notes.append("needs the `kafka-python` package; one JSON message per row, no key, PLAINTEXT unless you add `security_protocol` and SASL settings to the component")
         return s, "DataframeToKafkaComponent", {"bootstrap_servers": brokers, "topic": topic}, notes
+    if s.cls == "CassandraDTarget":
+        table, hosts = str(c.get("conf.qualifiedTableName") or ""), [h for h in (c.get("conf.contactPoints") or []) if h]
+        maps = [(str(r.get("columnName") or ""), str(r.get("field") or "")) for r in _rows(c.get("conf.columnNames"))]
+        auth = c.get("conf.authProviderOption") or "NONE"
+        if table.count(".") != 1 or dyn(table) or not hosts or any(dyn(h) for h in hosts) or not maps or not all(a and b and not dyn(a) and not dyn(b) for a, b in maps):
+            return None
+        if auth not in ("NONE", "PLAINTEXT") or c.get("conf.tlsConfig.tlsEnabled"):
+            return None
+        keyspace, name = (x.strip('"') for x in table.split("."))
+        a = {"hosts": hosts, "port": int(c.get("conf.port") or 9042), "keyspace": keyspace, "table": name, "null_values": "keep"}
+        if auth == "PLAINTEXT":
+            a.update(username_env_var=env("USERNAME"), password_env_var=env("PASSWORD"))
+            notes.append(f"set {env('USERNAME')} and {env('PASSWORD')} (the export does not carry the password)")
+        notes[1] = ("null_values: keep leaves null and missing fields out of each INSERT, as the stage does, so a stored value stays (the component's default writes the null, which deletes it); "
+                    f"needs dagster-community-components>={REGISTRY_CASSANDRA}")
+        notes.append("the DataFrame holds only the mapped columns. A value that does not fit its column fails the sink asset, where the stage sends that record to error; a record without its key fails it "
+                     "too, and stops the pipeline in StreamSets. Not run against a Cassandra server")
+        return s, "CassandraWriterComponent", a, notes, {a_: _el("${record:value('" + b + "')}") for a_, b in maps}
     if s.cls == "JdbcDTarget":
         table = _pick(c, "tableNameTemplate")
         op = _pick(c, "defaultOperation") or "INSERT"
@@ -1634,6 +1706,8 @@ def convert_pipeline(p: Pipeline, items: list[Item], overrides: dict | None = No
     hive_extra = []
     cols = (split[4] if split and len(split) > 4 else {}) or {}
     colsrc = (", cols={" + ", ".join(f"{k!r}: {v}" for k, v in cols.items()) + "}") if cols else ""
+    if split and split[1] == "CassandraWriterComponent":
+        colsrc += ", only=True"
     for s in order:
         if hsplit and s is hsplit["meta"]:
             sink_asset = f"{name}_{slug(s.instance)}"
@@ -2094,6 +2168,8 @@ def write_project(result: Result, out_dir: Path, pkg: str) -> None:
             deps += ['"elasticsearch"']
         if "DataframeToS3Component" in yamls:
             deps += ['"boto3"', '"s3fs"']
+        if "CassandraWriterComponent" in yamls:
+            deps += [f'"dagster-community-components>={REGISTRY_CASSANDRA}"', '"cassandra-driver"']
     if any(m.get("origin_component") for m in pipes):
         deps += ['"dagster-community-components>=0.10.206"', '"pandas"']
         deps += ['"elasticsearch"'] if "ElasticsearchReaderComponent" in yamls else []

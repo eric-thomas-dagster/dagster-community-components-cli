@@ -53,7 +53,7 @@ REFUSED = {
     "field:field": "only defined inside the Hive Metadata processor's column-info context",
 }
 _TIME_UNITS = {"SECONDS": 1, "MINUTES": 60, "HOURS": 3600, "DAYS": 86400}
-_KEYWORDS = {"true": "True", "false": "False", "null": "None"}
+_KEYWORDS = {"true": "True", "false": "False", "null": "None", "NULL": "None"}          # NULL is a Data Collector constant
 _WORD_OPS = {"eq": "==", "ne": "!=", "lt": "<", "gt": ">", "le": "<=", "ge": ">=", "and": "&&", "or": "||", "not": "!", "div": "/", "mod": "%",
              "empty": "empty"}
 
@@ -319,6 +319,10 @@ class _V:
     def _text(x):
         return f"({x[0]}).cast(pl.Utf8)"
 
+    def _arg(self, x):
+        """A text argument of a str: function: null arrives as an empty text (JSP EL)."""
+        return self._text(x) + ".fill_null('')"
+
     def eq(self):
         l = self.rel()
         while (o := self.op("==", "!=")):
@@ -429,7 +433,7 @@ class _V:
                     self.need(",")
             return self.call(v, args)
         if v in _KEYWORDS:
-            return {"true": ("pl.lit(True)", "bool"), "false": ("pl.lit(False)", "bool"), "null": ("pl.lit(None)", "any")}[v]
+            return {"true": ("pl.lit(True)", "bool"), "false": ("pl.lit(False)", "bool"), "null": ("pl.lit(None)", "any")}[v.lower()]
         if v in _TIME_UNITS:
             return f"pl.lit({_TIME_UNITS[v]})", "numlit"
         if v == "fields" or ":" in v:
@@ -441,7 +445,7 @@ class _V:
         return f"pl.lit(C[{v!r}])", "any", f"str(C[{v!r}])"          # a runtime parameter: its type is whatever the pipeline parameter holds
 
     def call(self, fn, a):
-        t = self._text
+        t = self._arg
         n = len(a)
         if fn in REFUSED:
             raise NotColumnwise(f"TODO function {fn}() is not translated: {REFUSED[fn]}; original expression: {self.src!r}")
@@ -475,18 +479,18 @@ class _V:
             return f"pl.lit(fx.runtime_conf({self._lit_str(a[0], fn)!r}))", "str"
         if fn in ("str:toUpper", "str:toLower", "str:trim"):
             need(1)
-            m = {"str:toUpper": "to_uppercase()", "str:toLower": "to_lowercase()", "str:trim": "strip_chars()"}[fn]
+            m = {"str:toUpper": "to_uppercase()", "str:toLower": "to_lowercase()", "str:trim": f"strip_chars({_JAVA_SPACE!r})"}[fn]
             return f"{t(a[0])}.str.{m}", "str"
         if fn == "str:length":
             need(1)
-            return f"{t(a[0])}.str.len_chars().fill_null(0)", "num"
+            return f"{t(a[0])}.str.len_chars()", "num"
         if fn == "str:isNullOrEmpty":
             need(1)
-            return f"({t(a[0])}.is_null() | ({t(a[0])} == ''))", "bool"
+            return f"({t(a[0])} == '')", "bool"
         if fn == "str:concat":
             need(2)
             sc = f"(str({a[0][2]}) + str({a[1][2]}))" if len(a[0]) > 2 and len(a[1]) > 2 else None
-            code = f"pl.concat_str([{t(a[0])}.fill_null(''), {t(a[1])}.fill_null('')])"
+            code = f"pl.concat_str([{t(a[0])}, {t(a[1])}])"
             return (code, "str", sc) if sc else (code, "str")
         if fn == "str:replace":
             need(3)
@@ -503,12 +507,12 @@ class _V:
             return f"{t(a[0])}.str.{m.format(self._lit_str(a[1], fn))}", "bool"
         if fn == "str:matches":
             need(2)
-            return f"{t(a[0])}.str.contains('^(?:' + {self._rx(a[1], fn)} + ')$').fill_null(False)", "bool"
+            return f"{t(a[0])}.str.contains('^(?:' + {self._rx(a[1], fn)} + ')$')", "bool"
         if fn == "str:regExCapture":
             need(3)
             if a[2][1] != "numlit":
                 self.no("capture group index must be a literal")
-            return f"{t(a[0])}.str.extract('^(?:' + {self._rx(a[1], fn)} + ')$', {a[2][0][len('pl.lit('):-1]}).fill_null('')", "str"
+            return f"{t(a[0])}.str.extract({self._rx(a[1], fn)}, {a[2][0][len('pl.lit('):-1]})", "str"          # the first match anywhere; none gives null
         if fn == "str:substring":
             if n not in (2, 3) or any(x[1] != "numlit" for x in a[1:]) or any(not re.fullmatch(r"\d+", x[0][7:-1]) for x in a[1:]):
                 self.no("substring needs literal non-negative integer bounds")
@@ -519,18 +523,12 @@ class _V:
                     self.no("substring end before start (Java throws)")
                 return f"{t(a[0])}.str.slice({b}, {e - b})", "str"
             return f"{t(a[0])}.str.slice({b})", "str"
-        if fn == "math:abs":
-            need(1)
-            return f"({self._num(a[0])}).abs()", "num"
-        if fn in ("math:ceil", "math:floor"):
-            need(1)
-            return f"({self._num(a[0])}).{fn[5:]}()", "num"
-        if fn == "math:round":
-            need(1)
-            return f"(({self._num(a[0])}) + 0.5).floor()", "num"          # Java Math.round: floor(x + 0.5)
+        if fn in ("math:abs", "math:ceil", "math:floor", "math:round"):
+            self.no(f"{fn} depends on the value's own type (a whole number is an error for ceil, floor and round, a null stays null), which a column does not tell")
         self.no(f"function {fn}() has no vectorized form here")
 
 
+_JAVA_SPACE = "".join(map(chr, range(33)))          # what Java's trim() removes
 ATTR_PREFIX = "__attr_"          # a header attribute carried as a column; the planner drops these before any sink
 
 

@@ -3,6 +3,8 @@
 Only a linear pipeline whose every stage the component can express: a raw-data or Directory origin with a header, processors that `components_plan.stage_ops` maps (Field Remover,
 Field Renamer, basic Field Type Converter, Dedup, replace-if-null, Expression Evaluator whose expressions translate column-wise), and a Local FS destination in CSV, JSON or Parquet. Anything else raises `Gap` and the pipeline stays a record
 graph. Unlike the record graph this has NOT been compared with a real Data Collector: error records, header attributes and record order are not reproduced.
+Delimited files are read and written by polars: a row shorter than the header gives nulls instead of missing fields, a longer one fails the asset, a byte-order mark is
+dropped, and quoting, line ends and number text are polars' own (each is a note on the pipeline).
 """
 
 import yaml
@@ -44,6 +46,9 @@ def build(p: Pipeline, consts: dict) -> dict:
         notes.append("a Directory origin keeps its place between runs; this reads every matching file on every run")
     else:
         raise Gap(f"origin {o.cls}")
+    if src["format"] == "csv":
+        notes.append("delimited data is read by polars: a row shorter than the header gives nulls (StreamSets leaves the fields missing), a longer one fails the asset (an error record there), "
+                     "and a byte-order mark is dropped (it stays in the first field's name there)")
     ops, attrs = [], set()
     dests = [s for s in order if s.role == "destination"]
     if len(dests) != 1 or dests[0].cls not in ("LocalFileSystemDTarget", "JdbcDTarget") or order[-1] is not dests[0]:
@@ -76,6 +81,7 @@ def build(p: Pipeline, consts: dict) -> dict:
     attrs = {"asset_name": name, "group_name": "streamsets", "steps": [{"id": "main", "source": src, "operations": ops}], "primary_step": "main"}
     docs = []
     if kind == "csv":
+        notes.append("the CSV is written by polars: LF line ends, its own quoting and number text (StreamSets writes CRLF, quotes a few more values and writes 1.0E10)")
         docs.append({"type": "dagster_community_components.PolarsPipelineComponent", "attributes": {**attrs, "sinks": [{"from": "main", "kind": "csv", "path": path}]}})
     else:                                                        # polars sinks write csv/parquet/avro; JSON Lines goes through dataframe_to_json
         docs.append({"type": "dagster_community_components.PolarsPipelineComponent", "attributes": {**attrs, "asset_name": name + "_frame", "output_type": "pandas"}})

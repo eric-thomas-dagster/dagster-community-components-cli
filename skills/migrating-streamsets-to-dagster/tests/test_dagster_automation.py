@@ -132,8 +132,8 @@ def test_s3_origin_gets_a_sensor_that_requests_one_run_for_new_objects(tmp_path,
         def tick():
             return sensor(dg.build_sensor_context(instance=inst, resources=mod.resources))
         assert isinstance(tick(), dg.SkipReason)                                          # nothing there yet
-        s3.put("aws-marketplace-cas-bucket", "aws-marketplace-cas/sales_2020-01-02.csv", b"Line Item #,Amount\nA1,12.50\nA2,7\n")
-        s3.put("aws-marketplace-cas-bucket", "aws-marketplace-cas/sales_2020-01-03.csv", b"Line Item #,Amount\nB1,1\n")
+        s3.put("aws-marketplace-cas-bucket", "aws-marketplace-cas/sales_2020-01-02.csv", b"Report\nLine Item #,Amount\nA1,12.50\nA2,7\n")
+        s3.put("aws-marketplace-cas-bucket", "aws-marketplace-cas/sales_2020-01-03.csv", b"Report\nLine Item #,Amount\nB1,1\n")
         req = tick()
         assert isinstance(req, dg.RunRequest) and req.run_key.startswith("2:")             # one run for both objects
 
