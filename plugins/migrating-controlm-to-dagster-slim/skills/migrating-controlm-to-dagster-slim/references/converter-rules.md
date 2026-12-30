@@ -18,6 +18,7 @@ The full edition of this skill converts an export with scripts. Here you apply t
 
 - Every key or XML attribute you do not translate is a finding in the spec (`<FOLDER>/<job>: property <key> (<Type>) not read`), never a silent skip. The script lists every unread key; do the same with the inventory commands in [export-formats.md](export-formats.md).
 - Connection profiles: drop every field whose name contains `password` (or key, token, secret) when you copy a profile into the spec.
+- A sub-folder with `ReferencePath`: copy the referenced folder's jobs into it before anything else ([export-formats.md](export-formats.md#shared-folders-referencepath)). The script does not do this: it leaves the sub-folder empty.
 - `Flow` entries that name no job of the folder are findings.
 - Folder-level objects: resources go on every job; `WaitForEvents` on the first jobs (no Flow predecessor, no own waits); `AddEvents` on the last jobs (no Flow successor); `If` / `Notify` describe the folder's own end ([mapping.md](mapping.md#on-do-actions-and-notifications)).
 
@@ -32,8 +33,8 @@ The full edition of this skill converts an export with scripts. Here you apply t
 ## Asset names and groups
 
 - Name: `<folder>__<job>`, each part in lower snake case (every run of non-alphanumerics becomes `_`, trimmed). A part that would start with a digit gets the prefix `j_`.
-- Two jobs with the same name in different sub-folders of one folder: the second one uses the whole path (`<folder>_<subfolder>__<job>`).
-- `group_name`: the folder path joined with `__` in lower snake case (`fin_eod`, `fin_eod__intraday`); the SKILL's `<folder_id>_<subfolder>` form is fine too, as long as it is the same across the project.
+- Jobs with the same name in different sub-folders of one folder: every one of them uses the whole path (`<folder>_<subfolder>__<job>`), so no name depends on the order of the file.
+- `group_name`: the folder path joined with `__` in lower snake case (`fin_eod`, `fin_eod__intraday`).
 - `description`: the Control-M Description, then `[Control-M: <FOLDER>/<sub>/<job>, <Type>]`.
 
 ## How each job starts

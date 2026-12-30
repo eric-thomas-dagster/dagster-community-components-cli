@@ -13,6 +13,7 @@ Every schedule gets an explicit `execution_timezone` and starts `default_status:
 - [One schedule per folder day-set](#one-schedule-per-folder-day-set)
 - [Days: WeekDays, MonthDays, Months](#days-weekdays-monthdays-months)
 - [Calendars](#calendars)
+- [Days that move: confirmation calendars](#days-that-move-confirmation-calendars)
 - [Time: FromTime, ToTime, New Day](#time-fromtime-totime-new-day)
 - [Waiting jobs and New Day](#waiting-jobs-and-new-day)
 - [Cyclic jobs](#cyclic-jobs)
@@ -39,12 +40,15 @@ Cron day numbers: 0 = Sunday ... 6 = Saturday. XML `WEEKDAYS` already uses 0-6.
 | `MonthDays: [L1]` (last day), `[L2]` (second to last) | `M H 22-31 * *` + `calendar_condition: day_of_month:-1` (`-2`) | yes |
 | `MonthDays: [D1]` (first business day) | `M H 1-7 * *` + `calendar_condition: first_business_day` | yes, Mon-Fri without holidays |
 | WeekDays AND MonthDays (`DaysRelation: AND`, `DAYS_AND_OR="A"`) with `MonthDays: [ALL]` and Mon-Fri | `M H * * *` + `calendar_condition: business_day` | yes |
+| month days AND Mon-Fri (`MonthDays: [1, 15]`, AND) | cron on the month days, `M H 1,15 * *` + `calendar_condition: business_day` with no holidays | yes |
+| the last given weekday of the month (`DAYS="L1,...,L7"` AND `WEEKDAYS="1"`) | `M H * * L1` (last Monday) | yes |
 | other AND of month days and weekdays | cron on the month days; the weekdays as `run_window_only_on: [mon, tue, ...]` on the folder's first assets | yes, the run starts and skips |
 | WeekDays OR MonthDays | cron's own OR: `M H 1,15 * 1,5` | yes |
 | `WeekDays: ["NONE"]` or `MonthDays: ["NONE"]` | that half selects no day: with OR the other half decides (`WeekDays NONE`, `MonthDays ALL`, OR = every day); with AND the job is never ordered | yes |
 | both set and `DaysRelation` absent (JSON) | read it as AND, the documented default of the Automation API | yes, declare |
 | both set and `DAYS_AND_OR` absent (XML) | ask, or read the job in the Control-M UI: exports normally write it, and the interface's own default is OR. Write the reading you chose as a decision-record line | no |
-| `-DAY` / `-n` (exclude), `<n` / `>n` (shift), `D<n>` for n > 1, week-of-month forms | the plain day (an exclusion is dropped, a shift runs on the day itself), plus a decision-record line `schedule: not preserved: <rule>` | no |
+| `<n` / `>n` (a day that moves) | see [days that move](#days-that-move-confirmation-calendars) | |
+| `-DAY` / `-n` (exclude), `D<n>` / `L<n>` business days for n > 1, week-of-month forms | work out the dates for the coming years and list them: `M H * * *` + `only_on_dates`. Put the last year in the cutover plan; never run on the plain day instead | yes, for the listed years |
 | only calendar-relative month days, nothing cron can hold | no schedule (run on demand) and a decision-record line; ask the user | no |
 | `SpecificDates: ["0315", "0915"]` / `DATE` | one cron per month: `M H 15 3 *`, `M H 15 9 *` | yes |
 | `StartDate` / `ACTIVE_FROM` | `start_date: "YYYY-MM-DDT00:00:00-06:00"`: write the time zone's offset, a plain date is midnight UTC | yes |
@@ -66,13 +70,45 @@ Cron day numbers: 0 = Sunday ... 6 = Saturday. XML `WEEKDAYS` already uses 0-6.
 | both `MonthDaysCalendar` and a different `WeekDaysCalendar` | `only_on_dates` = the intersection of the two date lists (AND) or their union (OR); the full converter enforced only the first: do better and say which |
 | a named calendar plus a day rule (`D1`, `L1`, weekdays) | both: `only_on_dates` (the calendar) and the rule's `calendar_condition` on the same schedule |
 | `RuleBasedCalendars` `Excluded` | `skip_dates` with the excluded dates on the schedule, else a decision-record line |
-| `ConfirmationCalendars` / `CONFCAL` + `SHIFT` | decision-record line |
+| `ConfirmationCalendars` / `CONFCAL` + `SHIFT` | [days that move](#days-that-move-confirmation-calendars) |
 | `RULE_BASED_CALENDARS NAME="*"`, `Included: ["USE PARENT"]`, or a sub-folder with none | every rule-based calendar of the parent folder |
 | a folder's own rule-based calendar (`RULE_BASED_CALENDAR` inside `SMART_FOLDER`; a `Calendar:RuleBased` object under `When.RuleBasedCalendars`) | its `DAYS`, `WEEKDAYS`, months and `DAYS_AND_OR` are the rule; a job names it to take that rule |
 | `RULE_BASED_CALENDAR_RELATIONSHIP` / `Relationship`: how the calendars combine with the job's own days | `O` / OR: either; `A` / AND: both |
 | calendar not in the files | finding: ask for it; no schedule guessed. Do not drop the calendar and keep the weekdays: leave the job unscheduled, or schedule it with a decision-record line the user accepted |
 
 Calendar dates are only good for the years in the export: list the last year covered in the cutover plan.
+
+## Days that move: confirmation calendars
+
+A confirmation calendar (`CONFCAL`, `ConfirmationCalendars`) lists the working days. When a day chosen by the job's rule is not in it, `SHIFT` says what happens (JSON: `ExceptionPolicy` for the choice and `ShiftBy` for the number, under `ConfirmationCalendars`):
+
+| `SHIFT` | Meaning | Dagster |
+|---|---|---|
+| `IGNOREJOB` or empty | not ordered that day | the day's cron + `calendar_condition: business_day` + `holidays` |
+| `NEXTDAY`, `>` (some files: `NEXT_BUSINESS_DAY`) | ordered on the next working day | the day as `calendar_condition` + `move_to_business_day: next` + `holidays` |
+| `PREVDAY`, `<` | ordered on the previous working day | the same with `previous` |
+| `NOCONFCAL` | ordered on the day itself | the plain day |
+
+```yaml
+type: dagster_community_components.CronScheduleComponent
+attributes:
+  schedule_name: ap_payments_schedule_1
+  asset_keys: [ap_payments__pay_suppliers]
+  cron_expression: "0 2 * * *"            # every day: the 15th can move to the 16th, 17th or later
+  execution_timezone: America/New_York
+  calendar_condition: "day_of_month:15"
+  move_to_business_day: next
+  holidays: ["2026-12-25", "2027-01-01"]  # Monday-Friday dates missing from the confirmation calendar
+  default_status: STOPPED
+```
+
+- `holidays` are the Monday to Friday dates that the confirmation calendar leaves out. A calendar that counts a Saturday or Sunday as a working day does not fit this: work out the dates and use `only_on_dates`.
+- `calendar_condition` holds one day (`day_of_month:N`, `month_start`, `month_end`, `mon` .. `sun`): several month days need one schedule each. If two of them move to the same day, Control-M orders the job once: list the dates in `only_on_dates` instead.
+- Day 1 moved to the next working day is the first business day: `calendar_condition: first_business_day` + `holidays`, with a cron that covers the first ten days (`M H 1-10 * *`).
+- Only some months: keep the cron on every day and month, and use `only_on_dates` when the month matters, because a day can move into the next month.
+- On an automation rule the fields are the same: `calendar_condition`, `move_to_business_day`, `holidays`, with a rule cron that ticks every day.
+- `SHIFTNUM` other than 0 moves the day by that many more working days: work out the dates and use `only_on_dates`.
+- `SHIFT` with no confirmation calendar has no effect in Control-M, and exports write `IGNOREJOB` on every job. When a file asks for a move and names no calendar, ask which holidays count, and declare Mon-Fri until you know.
 
 ## Time: FromTime, ToTime, New Day
 
@@ -97,7 +133,7 @@ A condition with `ODAT` counts only on its own order day. For a job driven by `c
 
 - Use the site's New Day time (ask; default 00:00) in the rule's time zone.
 - **When the wait can cross New Day** (ordered at 23:00, upstream done at 00:40) Control-M still runs the job, because it stays in Active Jobs with yesterday's order date. A reset at New Day would drop it. Put `updates_reset_cron` in the quiet hours between the end of one day's work and the first order time of the next (`"0 12 * * *"`), or leave it out, and declare which.
-- A job kept for days (`MAXWAIT`, `DaysKeepActive` above 0) also survives New Day: leave the reset out and declare `condition dates: not preserved`.
+- A job kept for days (`MAXWAIT`, `DaysKeepActive` above 0) also survives New Day, but its condition still belongs to its own order date. Keep the reset, at the latest quiet hour that suits the wait: without it a failed upstream is hidden by an older success. Leave it out only when the condition itself spans days (`AnyDate`, `****`, or an upstream ordered on another day), and declare `condition dates: not preserved`.
 - With several dependencies each needs an update of its own since the reset.
 
 ## Cyclic jobs
@@ -112,7 +148,8 @@ A condition with `ODAT` counts only on its own order day. For a job driven by `c
 | `From: End` (interval from the end of the previous run) | the start-based cron with `if_running: skip` (a run still going skips the tick); declare `cyclic: not preserved: measured from start` |
 | `Times: 0` (unlimited) / a count | unlimited ticks; a count is a decision-record line |
 | cyclic job with in-conditions | Control-M waits for them before the first cycle; the schedule does not: declare, or add a `wait_until_asset` gate |
-| a cycle that ends NOTOK | Control-M runs the next cycle anyway by default (a server setting can stop it); the schedule also starts the next tick. `Action:StopCyclicRun` / `DOACTION ACTION="STOPCYCLIC"`: not converted, decision-record line |
+| a cycle that ends NOTOK | Control-M runs the next cycle anyway by default (a server setting can stop it); the schedule also starts the next tick |
+| a job that repeats **until its output says it is done** (`ON CODE="<text>"` + `DO ACTION="SPCYC"` / `Action:StopCyclicRun`, often with `MAXRERUN` or `RUNCOUNT<n`) | not cyclic: one start at the job's FromTime that tries again until done. `fail_on_output_pattern: '(?s)\A(?!.*<done text>)'` (fails while the text is missing), `retry_policy_max_retries: <limit>`, `retry_policy_delay_seconds: <interval>`, and `if_running: skip` on its schedule. After the last try the job fails, which is when Control-M's "too many runs" action would fire. When a non-zero exit code can come with the done text, add `succeed_on_output_pattern: '<done text>'`. No limit in the export: use the number of intervals up to ToTime |
 | a chain of cyclic jobs with the same interval | one cyclic schedule over the whole chain, not one per job; a chain that loops back to its first job: [mapping.md](mapping.md#order-flow-and-conditions) |
 | `CYCLIC="0"` with an `INTERVAL` | not cyclic: `INTERVAL` is then the wait between reruns, and exports write `00001M` on every job |
 | cyclic job without an interval | no schedule; finding |

@@ -23,7 +23,7 @@ This is the slim edition of the Control-M migration skill from Eric's component 
 ## Companion skills and tools
 
 - **`dagster-expert` (load it).** The authority for Dagster APIs. It ships in Dagster's `dagster` plugin (`/plugin install dagster@dagster`, from github.com/dagster-io/skills). Check every Dagster name and signature with it, `dg --help`, `dg list components --json` or the installed source. Never write a Dagster API from memory.
-- **Create the project with the CLI**, never by hand: `uvx create-dagster project <name> --uv-sync`, then `uv add "dagster-community-components[sql-asset,object-store-copy-asset,sftp]"` (0.10.323 or later; extras only for the job types you have) and `dg scaffold defs ...` for new definitions.
+- **Create the project with the CLI**, never by hand: `uvx create-dagster project <name> --uv-sync`, then `uv add "dagster-community-components[sql-asset,object-store-copy-asset,sftp]"` (0.10.325 or later; extras only for the job types you have) and `dg scaffold defs ...` for new definitions.
 - **Components first.** Every Control-M job type in [references/mapping.md](references/mapping.md) has a component. If the `dagster-component` CLI is installed, run `dagster-component info <id>` and `schema <id> --format json` before writing a `defs.yaml`; otherwise read the field list with `dg list components --json` or the component's README. Never invent a component id or field.
 
 ## Hard rules
@@ -58,6 +58,7 @@ Ask or find out: the Control-M version (on-premise or Helix), the export format 
 Enumerate every object by reading the export ([references/export-formats.md](references/export-formats.md)):
 
 - JSON: top-level keys are objects; `"Type": "Folder"` / `"SimpleFolder"` are folders, `"SubFolder"` nests, `"Job:<type>"` are jobs, `"ConnectionProfile:*"`, `"Calendar:*"`, `"Defaults"` are shared. XML: `<FOLDER>` / `<SMART_FOLDER>` / `<TABLE>`, `<SUB_FOLDER>`, `<JOB>`.
+- A sub-folder with a `ReferencePath` has no jobs of its own: it runs the jobs of the folder named there, with its own variables. Expand every one ([references/export-formats.md](references/export-formats.md#shared-folders-referencepath)); a referenced folder that is not in the files is a finding.
 - Per job, record signals: type, command / script / SQL, `%%` variables, When, order (Flow, `WaitForEvents`, `AddEvents`, `INCOND`, `OUTCOND`), resources, `RerunLimit` / `MAXRERUN`, cyclic `Rerun` / `CYCLIC`, `If` / `ON` actions, `Notify` / `SHOUT`, `Confirm`, `Host`, `RunAs`, connection profiles.
 - Resolve conditions across all folders: for each condition, which jobs add it and which wait for it. A condition nothing in the export adds is external (a finding: who adds it?).
 - Flag what a text read cannot resolve: a named calendar not in the files, a global variable with no value, a connection profile not in the export, an `APPL_TYPE` you do not know. These are findings, not guesses.
@@ -102,7 +103,7 @@ End every spec with these two fixed lists.
 
 ### 5. Rewrite (per folder)
 
-**Granularity.** One asset per job: a Control-M job is a job outcome operators watch, so it keeps its own success or failure. Name it `<folder_id>__<job>` in lower snake case (a sub-folder's jobs keep the top folder's prefix), `group_name: <folder_id>` (sub-folder: `<folder_id>_<subfolder>`). Dummy jobs become no asset: the jobs after a Dummy depend on the jobs before it.
+**Granularity.** One asset per job: a Control-M job is a job outcome operators watch, so it keeps its own success or failure. Name it `<folder_id>__<job>` in lower snake case (a sub-folder's jobs keep the top folder's prefix; when two jobs of the folder share a name, all of them take the whole path: `<folder_id>_<subfolder>__<job>`), `group_name: <folder_id>` (sub-folder: `<folder_id>__<subfolder>`). Dummy jobs become no asset: the jobs after a Dummy depend on the jobs before it.
 
 **Asset or op.** Control-M jobs are side effects, and an asset per job is the default because Dagster tracks their outcome and lineage. Use a job of ops only when the user prefers no assets for pure housekeeping (purges, restarts): `shell_command_job` for one command, `task_graph_job` for a folder (one step per job, `depends_on` from the order, `trigger_rule: one_success` keeps an in-folder OR, `all_done` an any-end condition, `retries`, and `partition_type: daily` for ODATE); record `asset or op: op: <why>`.
 
@@ -122,7 +123,7 @@ defs = defs_with_automation_rules(__file__)
 
 and every rule set carries `if_not_applied: error`, so a project assembled without it fails `dg check defs`.
 
-**`dry_run` on every component that touches a system.** `dry_run: '{{ env.CTM_DRY_RUN == ''1'' }}'` (the bridge: `demo_mode`). Schedules, sensors and event automations start `STOPPED`.
+**`dry_run` on every component that touches a system.** `dry_run: '{{ env.CTM_DRY_RUN == ''1'' }}'` (the bridge: `demo_mode`). Schedules, sensors and event automations start `STOPPED`. Rules with `calendar_condition` run on a sensor of their own that starts on by default: set `calendar_sensor_default_status: STOPPED` on the `automation_condition_applicator`.
 
 **Variables.** Substitute job, folder and Defaults variables in the text. ODATE system variables become run-time tokens with `template_vars: true` (`%%$ODATE` -> `{ds_nodash}`, `%%$CALCDATE %%$ODATE -1` -> `{prev_ds_nodash}`), `%%RUNCOUNT` -> `{try_number}`, globals -> `${CTM_VAR_<NAME>:?CTM-CAVEAT: set CTM_VAR_<NAME>}`; functions with no counterpart (`%%$PREV`, `%%$NEXT`, `%%AVG_TIME`) make the job a stub. Full table: [references/variables.md](references/variables.md).
 
@@ -206,6 +207,8 @@ State the go/no-go outcome, every job's outcome, every equivalence row, the loss
 - **Defaults apply.** `Defaults` (JSON) set Host, RunAs, Application, variables, When and even `If` actions for every job: merge them into each job before writing the spec.
 - **A rerun limit is not a retry.** `RerunLimit` / `MAXRERUN` does nothing without a rerun action; do not turn it into retries by itself.
 - **Yesterday's condition.** An ODAT condition belongs to one order day. Without `updates_reset_cron` a Sunday job that waits for a daily job runs on Saturday's update when Sunday's run failed: for a purge or a load that is data loss, not lateness.
+- **One folder's jobs, many copies.** Sub-folders with the same `ReferencePath` are separate runs of the same jobs with different variables: one asset per job per sub-folder, never one shared asset.
+- **A day that moves.** `CONFCAL` + `SHIFT` moves a job off a weekend or holiday. Dropping the shift runs it on the wrong day: use `move_to_business_day` ([references/scheduling.md](references/scheduling.md#days-that-move-confirmation-calendars)).
 - **Folder times are inherited.** `TIMEFROM` / `TIMETO` (`FromTime` / `ToTime`) on the folder apply to every job that has none of its own: write them on each job in the spec.
 - **Loops.** A flow whose last job starts its first one again is one cyclic schedule over the chain, never circular `deps`.
 - **Dummy jobs.** No asset; rewire deps through them, including the conditions they add (a Dummy that only adds a condition at the end of a flow passes its upstreams to the waiters).

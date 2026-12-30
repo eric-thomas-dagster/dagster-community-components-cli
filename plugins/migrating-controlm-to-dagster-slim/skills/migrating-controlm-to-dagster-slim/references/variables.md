@@ -9,7 +9,7 @@ Control-M substitutes AutoEdit variables (`%%NAME`) in commands, scripts, paths,
 
 A variable in a field that is not a shell command (a watcher path, a transfer URL, a SQL script path) and has no token (a global, `%%PARMn` with no value) cannot use `${CTM_VAR_...}`: stub the job, or resolve the value with the user. `template_vars` on `sql_asset` renders the SQL text, not the `sql_file` path.
 
-`%%.` (the concatenation operator) is removed: `%%A.%%B` is the two values side by side.
+`%%.` (the concatenation operator) is removed: `%%A.%%B` is the two values side by side. A dot between a variable and plain text joins too and disappears (`%%A.txt` is `<A>txt`); two dots keep one (`%%A..csv` is `<A>.csv`).
 
 ## System variables
 
@@ -24,7 +24,9 @@ A variable in a field that is not a shell command (a watcher path, a transfer UR
 | `%%DATE` / `%%$DATE`, `%%RDATE` / `%%$RDATE` | `{ts:%y%m%d}` / `{ts:%Y%m%d}` | the tick date (Control-M: the date the job actually runs) |
 | `%%YEAR`, `%%$YEAR`, `%%MONTH`, `%%DAY`, `%%WDAY`, `%%JULDAY` | `{ts:%y}`, `{ts:%Y}`, `{ts:%m}`, `{ts:%d}`, `{ts:%w}`, `{ts:%j}` | |
 | `%%TIME` | `{ts:%H%M%S}` | |
-| `%%$CALCDATE %%$ODATE -1` | `{prev_ds_nodash}` | the day before |
+| any of these in a job started by hand or by a rule | `{ts@America/New_York:%Y%m%d}`, `{ts@America/New_York:-1d:%Y-%m-%d}` | such a run's time is UTC, so in the evening the plain tokens already give tomorrow's date: name the Control-M time zone. It works on `ts`, `logical_date`, `data_interval_start` / `_end`, not on `ds` |
+| `%%MONNAM` | `{ts:%b}` | `Jan`: check the upper / lower case the script expects |
+| `%%$CALCDATE %%$ODATE -1` | `{prev_ds_nodash}` | the day before; for a run started by hand or by a rule `{ts@<zone>:-1d:%Y%m%d}` |
 | `%%$CALCDATE %%$ODATE +1` | `{next_ds_nodash}` | the day after |
 | `%%$CALCDATE %%$ODATE -N` / `+N` | `{ds_nodash:-Nd}` / `{ds_nodash:+Nd}` | |
 | `%%$CALCDATE %%$DATE -N` | `{ts:-Nd:%Y%m%d}` | |
@@ -32,15 +34,17 @@ A variable in a field that is not a shell command (a watcher path, a transfer UR
 | `%%RUNCOUNT` | `{try_number}` | 1-based attempt of this step in one run; Control-M counts runs of the order, manual reruns included |
 | `%%RERUN_OCCUR`, `%%TOTAL_RERUN_OCCUR` | `{retry_number}` | 0-based retry |
 | `%%JOBNAME`, `%%$JOBNAME` | the job's name, written in | in an `event_automation` mail template: `{asset_key}` |
-| `%%APPLIC` / `%%APPL`, `%%GROUP` / `%%SUBAPPLIC` | the application / sub-application, written in | |
+| `%%APPLIC` / `%%APPL`, `%%GROUP` / `%%SUBAPPLIC` / `%%APPLGROUP` | the application / sub-application, written in | |
+| `%%DATACENTER`, `%%SCHEDTAB`, `%%NODEID` | the server, folder and host names, written in | |
+| `%%COMPSTAT` | the job's exit code; in a mail use `{message}`, which holds the error text | |
 | `%%PARMn` (script arguments) | the value of the job's `VARIABLE NAME="%%PARMn"`, written in | unresolved: a finding |
-| `%%$PREV`, `%%$NEXT`, `%%PREV`, `%%NEXT`, `%%AVG_TIME`, `%%SD_TIME`, `%%NODEID`, `%%CYCLIC`, `%%OWNER`, `%%BLANK`, `%%TIMEZONE`, `%%GROUP_ORDID`, other `%%$CALCDATE` forms | none | stub, or rewrite the job by hand with the user |
+| `%%$PREV`, `%%$NEXT`, `%%PREV`, `%%NEXT`, `%%AVG_TIME`, `%%SD_TIME`, `%%CYCLIC`, `%%OWNER`, `%%BLANK`, `%%TIMEZONE`, `%%GROUP_ORDID`, other `%%$CALCDATE` forms | none | stub, or rewrite the job by hand with the user |
 
 Tokens are single-brace and survive Jinja; never write `{{ ds }}` in `defs.yaml` (it renders to an empty string at load). Only the names above are replaced; other braces (JSON, awk `'{print $1}'`) and `${VAR}` are left alone.
 
 ## The ODATE difference
 
-Control-M fixes a job's order date (ODATE) at New Day and keeps it across midnight and reruns. In an unpartitioned Dagster project the tokens use the run's logical date: the schedule tick in the schedule's time zone; for a manual run, now (UTC unless pinned). A job that runs after midnight, or is rerun the next morning, gets the new date. Every job that uses an O-variable gets the decision-record line `- ODATE: not preserved: the run's logical date (schedule tick); pin a past date with the run tag template_vars/logical_date`, or:
+Control-M fixes a job's order date (ODATE) at New Day and keeps it across midnight and reruns. In an unpartitioned Dagster project the tokens use the run's logical date: the schedule tick in the schedule's time zone; for a manual run, now (UTC; `{ts@<zone>:...}` gives the local date). A job that runs after midnight, or is rerun the next morning, gets the new date. Every job that uses an O-variable gets the decision-record line `- ODATE: not preserved: the run's logical date (schedule tick); pin a past date with the run tag template_vars/logical_date`, or:
 
 - **Partition the folder daily**: the partition key is the ODATE and reruns keep it. Fields and limits (`partition_end_offset: 1`, no `execution_timezone` on the schedule, watchers stay unpartitioned): [scheduling.md](scheduling.md#daily-partitions-odate-kept).
 
@@ -56,5 +60,5 @@ Control-M fixes a job's order date (ODATE) at New Day and keeps it across midnig
 | file watcher `Path` | `file_pattern` with tokens and `template_vars: true` |
 | file transfer `Src` / `Dest` | `source_url` / `dest_url` with tokens and `template_vars: true` |
 | SQL `Parameters` | `script_variables: {name: value}` on `sql_asset` (the script uses `&name` or `${name}`) |
-| mail `Subject` / `Message` | `event_automation` templates: `{asset_key}`, `{run_id}`, `{logical_date}`, `{url}`; `%%ODATE` becomes `{logical_date}` (declare) |
+| mail `Subject` / `Message` | `event_automation` templates: `{asset_key}`, `{run_id}`, `{url}`, `{message}`; dates become `{timestamp@<zone>:%Y-%m-%d}`, because `{logical_date}` is empty for hand-started and rule-driven runs (declare: the time the mail is made, not the ODATE) |
 | `If` code or `Code` pattern | write the resolved pattern |

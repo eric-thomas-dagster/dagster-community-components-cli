@@ -1,6 +1,6 @@
 # Worked examples
 
-Two folders from one Automation API export (`FIN_EOD` and `FIN_REPORTING`, which waits for it), with the shared conditions and actions files, and their tests. The YAML and tests below load and pass on Dagster 1.13.35 with dagster-community-components 0.10.280 (`dg check defs`, `pytest`, 8 tests). Copy the closest one.
+Two folders from one Automation API export (`FIN_EOD` and `FIN_REPORTING`, which waits for it), with the shared conditions and actions files, and their tests. The YAML and tests below load and pass on Dagster 1.13.35 with dagster-community-components 0.10.325 (`dg check defs`, `pytest`, 8 tests). Copy the closest one.
 
 ## Contents
 
