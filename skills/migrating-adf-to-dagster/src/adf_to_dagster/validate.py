@@ -97,6 +97,22 @@ pkg_dir = next(p for p in Path("src").iterdir() if (p / "defs").is_dir())
 defs = dg.load_from_defs_folder(path_within_project=pkg_dir)
 job = defs.get_implicit_global_asset_job_def()
 import os
+try:
+    import fsspec
+    _real = fsspec.core.url_to_fs
+except ImportError:                     # a project without file copies
+    fsspec = None
+
+
+def _offline(url, **kw):
+    # object_store_copy_asset's dry run lists its source. The gate runs offline, so every remote store is an empty one here.
+    if "://" in str(url) and not str(url).startswith(("file://", "memory://")):
+        return fsspec.filesystem("memory"), "/adf-gate/" + str(url).split("://", 1)[1].strip("/")
+    return _real(url, **kw)
+
+
+if fsspec:
+    fsspec.core.url_to_fs = _offline
 skip = json.loads(os.environ.get("ADF_EXEC_SKIP") or "[]")
 out = {}
 graph = defs.resolve_asset_graph()
@@ -139,8 +155,7 @@ class ExecResult:
 
     @property
     def skipped(self) -> list[str]:
-        """Assets gate 4 did not run: none since 0.10.228 (spark_livy_batch_asset gained dry_run; 0.10.227 skipped it). ADLSToDatabaseAssetComponent is not
-        skipped since 0.10.209."""
+        """Assets gate 4 did not run: none since 0.10.228 (spark_livy_batch_asset gained dry_run; 0.10.227 skipped it)."""
         return [a for a, r in self.ran.items() if r.get("skipped")]
 
     @property
@@ -163,16 +178,23 @@ def execute(project: Path) -> ExecResult:
     res = ExecResult()
     import re
     plain = [str(f.relative_to(project)) for f in (project / "src").rglob("defs.yaml")
-             if (re.search(r"type:\s*dagster_community_components\.(SsisWorkspaceComponent|AzureSynapseComponent|FabricWorkspaceComponent|SQLToDatabaseAssetComponent|WarehousePipelineComponent|SqlServerStoredProcedureWorkspaceComponent|ADLSToDatabaseAssetComponent|CloudStorageCopyAssetComponent|SqlToFileAssetComponent|SparkLivyBatchAssetComponent|RestApiIngestionComponent|DynamicsCrmRecordUpsertComponent)\b", f.read_text(encoding="utf-8-sig"))
+             if (re.search(r"type:\s*dagster_community_components\.(SsisWorkspaceComponent|AzureSynapseComponent|FabricWorkspaceComponent|SQLToDatabaseAssetComponent|WarehousePipelineComponent|SqlServerStoredProcedureWorkspaceComponent|ObjectStoreCopyAssetComponent|SqlToFileAssetComponent|SparkLivyBatchAssetComponent|RestApiIngestionComponent|DynamicsCrmRecordUpsertComponent)\b", f.read_text(encoding="utf-8-sig"))
                  and "dry_run:" not in f.read_text(encoding="utf-8-sig"))]
     if plain:
         res.problem = (f"gate 4 refused: {', '.join(plain)} use a registry component without `dry_run`, which would connect to the real service. "
                        "Set `dry_run: \"{{ env.ADF_DRY_RUN == '1' }}\"`")
         return res
     import yaml
-    skip: list[str] = []                       # nothing is skipped: spark_livy_batch_asset has dry_run since 0.10.228 (0.10.227 skipped it), the ADLS component since 0.10.209
+    skip: list[str] = []                       # nothing is skipped: spark_livy_batch_asset has dry_run since 0.10.228 (0.10.227 skipped it)
+    creds = {}                                 # object_store_copy_asset reads its credential variables in a dry run too
+    for doc in (project / "src").rglob("defs.yaml"):
+        text = doc.read_text(encoding="utf-8-sig")
+        if "ObjectStoreCopyAssetComponent" in text:
+            at = (yaml.safe_load(text) or {}).get("attributes") or {}
+            for side in ("source", "dest"):
+                creds.update({v: "dry-run" for v in (at.get(f"{side}_storage_options_env_vars") or {}).values()})
     proc = subprocess.run(["uv", "run", "python", "-c", _EXEC_SCRIPT], cwd=project, capture_output=True, text=True,
-                          env={**__import__("os").environ, "ADF_DRY_RUN": "1", "ADF_EXEC_SKIP": json.dumps(skip)}, encoding="utf-8")
+                          env={**creds, **__import__("os").environ, "ADF_DRY_RUN": "1", "ADF_EXEC_SKIP": json.dumps(skip)}, encoding="utf-8")
     line = next((ln for ln in proc.stdout.splitlines() if ln.startswith("ADF_EXEC_RESULT=")), None)
     if proc.returncode != 0 or line is None:
         res.problem = f"gate 4 could not run: {(proc.stderr or proc.stdout)[-1500:]}"
