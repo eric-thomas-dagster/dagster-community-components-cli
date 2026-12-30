@@ -5,7 +5,7 @@ license: MIT
 compatibility: Best in Claude Code or another agent with a shell. Building and checking the Dagster project needs Python 3.10+, uv (uvx) and network access to PyPI; the Airflow DAG files are only read as text. Needs no environment variables, API keys or credentials, and sends no data anywhere.
 metadata:
   author: Eric Thomas
-  version: "1.6.0"
+  version: "1.6.1"
 ---
 
 # Airflow to Dagster: spec, then rewrite
@@ -144,7 +144,7 @@ End every spec with these two fixed lists, which the rewrite is checked against.
 - A TaskGroup becomes a nested `@dg.graph` named after the group, so Dagster's step keys equal Airflow's task ids (`group1.task1`). Do not flatten ids to `group1__task1`.
 - An op that downstream steps wait on must declare an output. Annotating it `-> None` declares none, so a join has nothing to wait on. For ordering-only edges, give the downstream op `ins={"after_x": dg.In(dg.Nothing)}`.
 - A task that skips itself (exit 99, `AirflowSkipException`) yields none of its outputs, so steps below it end `STEP_SKIPPED`. It also logs `airflow/state: skipped` (`task_graph_job` writes it as both `task/state` and `airflow/state`). Its own step still ends success, because a step that ran cannot end skipped: declare that. `task_graph_job` does all of this for you.
-- `all_done`: set the job's executor config `step_dependency_config: {require_upstream_step_success: false}`, and have each upstream yield a `Nothing` "done" output before its work ([references/control-flow.md](references/control-flow.md)). `task_graph_job` sets this up from `trigger_rule`.
+- `all_done` (a cleanup at the end): an ordinary last op whose `list` input holds the job's **first op** and the last op, so it also runs when everything between was skipped, **and** a run-status sensor on `FAILURE` that launches a small cleanup job, so it also runs after any failure, once nothing else is running ([references/examples.md](references/examples.md), 8). Don't delete shared files from a `failure_hook`: it runs while other steps, such as mapped siblings, may still be using them. Don't use the executor setting `require_upstream_step_success: false` for it: under the multiprocess executor the step starts **before** the work has ended ([references/control-flow.md](references/control-flow.md)). `task_graph_job` sets this up from `trigger_rule`.
 - `EmptyOperator` / `DummyOperator` (or any task that does nothing) needs **no callable**. Never point it at a real user function: that adds calls Airflow never made. In `task_graph_job` (every step must be `command` or `python`), keep it as a command step `command: "true"` with the same id and `depends_on`, so branches that name it, trigger rules that read its state and the step count stay as in Airflow. Drop it and wire its upstreams straight to its downstreams only when no branch returns its id and no trigger rule below it depends on its state; then the header says `dropped: EmptyOperator, edges rewired`. In hand-written ops, an op with no body (`@dg.op def join(): pass`, `Nothing` ins/outs).
 - `task_graph_job` python steps show records of the loggers in `show_loggers` (default `["airflow.task"]`), so code that logs through `logging.getLogger("airflow.task")` keeps its log lines; add other logger names the callables use, or `[]` to show none.
 

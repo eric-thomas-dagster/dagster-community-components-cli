@@ -1,6 +1,6 @@
 # Worked examples
 
-Seven Airflow patterns and their Dagster rewrites, each with the module header, the decision record and the test that proves the behaviour. Every example below was run on Dagster 1.13 (`pytest`, real `dg.materialize()` runs): copy the shapes, then check names with `dagster-expert` for your version.
+Eight Airflow patterns and their Dagster rewrites, each with the module header, the decision record and the test that proves the behaviour. Every example below was run on Dagster 1.13 (`pytest`, real `dg.materialize()` runs): copy the shapes, then check names with `dagster-expert` for your version.
 
 ## Contents
 
@@ -12,6 +12,7 @@ Seven Airflow patterns and their Dagster rewrites, each with the module header, 
 - [5. Branch tasks as assets](#5-branch-tasks-as-assets)
 - [6. Teardown that runs after a failure](#6-teardown-that-runs-after-a-failure)
 - [7. Nested setup and teardown, full Airflow semantics](#7-nested-setup-and-teardown-full-airflow-semantics)
+- [8. A cleanup that always runs last](#8-a-cleanup-that-always-runs-last)
 
 ## Test helper: step states
 
@@ -477,8 +478,8 @@ def outer_worker(cluster: str):           # below inner_teardown: runs after an 
 def outer_teardown(cluster: str) -> None:
     pass
 
-# Every step waits for its upstream steps to finish, not to succeed. A step still never
-# runs without its inputs, so only ops fed a "done" signal (the teardowns) run after a failure.
+# A step starts once its inputs exist, even if the upstream step failed afterwards. In-process
+# only: elsewhere it would start while that step is still running. A step never runs without its inputs, so only ops fed a "done" signal (the teardowns) run after a failure.
 teardown_executor = dg.in_process_executor.configured(
     {"step_dependency_config": {"require_upstream_step_success": False}}
 )
@@ -529,4 +530,105 @@ def test_inner_failure_still_runs_teardowns_and_outer_work(monkeypatch):
 def test_outer_failure_still_runs_outer_teardown(monkeypatch):
     ok, s = run("outer_worker", monkeypatch)
     assert not ok and s["outer_worker"] == "failed" and s["outer_teardown"] == "success"
+```
+
+## 8. A cleanup that always runs last
+
+Airflow: `regions() >> clean.expand(...) >> report >> cleanup`, with `trigger_rule="all_done"` on `cleanup`. It runs after a success, after an empty `.expand` (everything between is skipped) and after a failure anywhere, once the other mapped tasks have ended.
+
+```python
+import os
+import dagster as dg
+
+CALLS = os.environ.get("CALLS_FILE", "calls.txt")
+
+def record(name):
+    with open(CALLS, "a", encoding="utf-8") as f:
+        f.write(name + "\n")
+    if os.environ.get("FAIL") == name:
+        raise RuntimeError(f"{name} failed")
+
+def list_regions(): record("regions"); return [] if os.environ.get("EMPTY") else ["a", "b"]
+def clean_region(region): record(f"clean {region}"); return region
+def print_report(): record("report")
+def remove_files(run_key): record("cleanup")
+
+@dg.op
+def regions(): return list_regions()
+
+@dg.op(out=dg.DynamicOut(is_required=False))
+def each_region(items):
+    for i, item in enumerate(items):
+        yield dg.DynamicOutput(item, mapping_key=str(i))
+
+@dg.op
+def clean(region): return clean_region(region)
+
+@dg.op
+def report(cleaned): print_report()
+
+@dg.op
+def cleanup(context, finished: list):        # a list: runs even when `report` was skipped
+    remove_files(context.run_id)
+
+@dg.job
+def shop():
+    items = regions()                        # always runs, so the list below is never empty
+    cleanup([items, report(each_region(items).map(clean).collect())])
+
+class CleanupConfig(dg.Config):
+    run_key: str
+
+@dg.op(name="cleanup")
+def cleanup_after_failure(config: CleanupConfig):
+    remove_files(config.run_key)
+
+@dg.job
+def shop_cleanup():
+    cleanup_after_failure()
+
+@dg.run_status_sensor(run_status=dg.DagsterRunStatus.FAILURE, monitored_jobs=[shop], request_job=shop_cleanup)
+def shop_cleanup_after_failure(context):
+    run_id = context.dagster_run.run_id
+    if any(e.step_key == "cleanup" for e in context.instance.all_logs(run_id, of_type=dg.DagsterEventType.STEP_START)):
+        return dg.SkipReason("cleanup itself ran and failed: Airflow would not run it again")
+    return dg.RunRequest(run_key=run_id, run_config={"ops": {"cleanup": {"config": {"run_key": run_id}}}})
+```
+
+With daily partitions, pass the partition instead of the run id: `context.dagster_run.tags["dagster/partition"]`. In a converted project leave the sensor stopped, as every trigger, and list it in the cutover steps: until it is on, a failed run is not cleaned up.
+
+Decision record: `- trigger rules: preserved: all_done as a last op, and as job shop_cleanup started by a run-status sensor after a failure` and `- failure semantics: not preserved: the run stays failed after the cleanup; Airflow marks it a success when its only leaf succeeded`.
+
+```python
+import dagster as dg
+import pytest
+import ex_always_cleanup as m
+
+def run(tmp_path, monkeypatch, fail=None, empty=False):
+    monkeypatch.setenv("CALLS_FILE", str(tmp_path / "calls.txt")); monkeypatch.setattr(m, "CALLS", str(tmp_path / "calls.txt"))
+    if fail: monkeypatch.setenv("FAIL", fail)
+    if empty: monkeypatch.setenv("EMPTY", "1")
+    with dg.instance_for_test() as instance:
+        result = dg.execute_job(dg.reconstructable(m.shop), instance=instance)      # a real run, each step in its own process
+        if not result.success:
+            event = next(e for e in result.all_events if e.event_type == dg.DagsterEventType.PIPELINE_FAILURE)
+            context = dg.build_run_status_sensor_context("s", event, instance, instance.get_run_by_id(result.run_id))
+            asked = m.shop_cleanup_after_failure(context)
+            if isinstance(asked, dg.RunRequest):
+                assert m.shop_cleanup.execute_in_process(run_config=asked.run_config).success
+    return result.success, (tmp_path / "calls.txt").read_text(encoding="utf-8").split("\n")[:-1]
+
+def test_runs_last_after_success(tmp_path, monkeypatch):
+    ok, calls = run(tmp_path, monkeypatch)
+    assert ok and calls[-1] == "cleanup" and calls.count("cleanup") == 1
+
+def test_runs_when_there_is_nothing_to_map(tmp_path, monkeypatch):
+    assert run(tmp_path, monkeypatch, empty=True) == (True, ["regions", "cleanup"])
+
+@pytest.mark.parametrize("step", ["regions", "clean a", "report", "cleanup"])
+def test_runs_once_after_any_failure(tmp_path, monkeypatch, step):
+    ok, calls = run(tmp_path, monkeypatch, fail=step)
+    assert not ok and calls[-1] == "cleanup" and calls.count("cleanup") == 1
+    if step == "clean a":
+        assert "clean b" in calls            # the other mapped step finished first
 ```

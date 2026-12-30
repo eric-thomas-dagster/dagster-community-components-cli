@@ -32,7 +32,7 @@ Dagster fixes the shape of a run before it starts. A step whose required upstrea
 | branch not taken, own asset | optional output not yielded: not materialized, steps below skipped, run succeeds | exact |
 | branch not taken, folded into one asset | not executed, no state | state lost: declare it |
 | join with `none_failed_min_one_success` / `one_success` | `graph_asset` with a fan-in `list` input | exact, same run |
-| `all_done` after an upstream **failure**, its own step | executor `require_upstream_step_success: false` + a `done` signal (Trigger rules) | exact in a launched run; in-process runs stop at the failure |
+| `all_done` after an upstream **failure** | a cleanup job started by a run-status sensor on `FAILURE` (Trigger rules) | same effect and timing; it is a run of its own, and the sensor must be on |
 | mapped task with 0 items | `DynamicOut(is_required=False)`: everything below skipped | exact |
 | `deferred`, `queued`, `scheduled`, `removed` | none | not expressible |
 | sensor `mode="reschedule"` | a Dagster sensor that requests the run | closest |
@@ -143,13 +143,23 @@ Never yield nothing from an ordinary (required-output) asset: that is a failure.
 |---|---|---|
 | `all_success` | call order; an exception stops the rest | automatic |
 | `none_failed`, `none_failed_min_one_success`, `one_success` | the join runs after the branches | `graph_asset` fan-in `list` join (see Branching) |
-| `all_done` | native: `@dg.success_hook` + `@dg.failure_hook` on the asset; fallback: `try/finally` | the step is failed after the cleanup if the work failed (Airflow marks the all_done task success): say so |
+| `all_done` | native: `@dg.success_hook` + `@dg.failure_hook` on the asset; fallback: `try/finally` | last op with a `list` input + a run-status sensor for failed runs (below). The run is still failed; in Airflow a successful `all_done` leaf makes the DAG run a success: say so |
 | `one_failed`, `all_failed` | `except` around the work, then the handler | a `run_failure_sensor` launching a handler job (after the run; sensor must be running) |
 | setup / teardown | teardown op plus a `failure_hook` on the workers (Setup and teardown below) | `try/finally` in one op |
 
 **`all_done` tail below a task that may skip:** keep its edge. Make the tail a `graph_asset` taking every upstream asset as an input, each through a pass-through op, into a fan-in list: it runs with whichever upstreams materialized.
 
-**`all_done` join below tasks that may fail, its own step (preferred):** the same executor setting as full setup/teardown (Setup and teardown below): `step_dependency_config: {require_upstream_step_success: false}` on the job's executor, each upstream op yields a `Nothing` output `done` **before** its work, and the join takes those `done` signals as inputs. A failed upstream still lets the join run as its own step, as Airflow's `all_done` does; every other step still needs its real inputs, so nothing else runs after the failure. Works for ops in a job and ops inside a `graph_multi_asset`. Test with `dg.execute_job(dg.reconstructable(...))`: `execute_in_process` and `dg.materialize` ignore the executor config. Record: `- trigger rules: preserved (all_done via executor require_upstream_step_success=false)`. A join that must also run when an upstream was **skipped** keeps the fan-in `list` above.
+**`all_done` step at the end of a job whose steps may fail or be skipped (preferred):** two parts, tested in [examples.md](examples.md#8-a-cleanup-that-always-runs-last).
+1. *Runs that succeed:* the cleanup is an ordinary op with one `list` input, given the output of the job's **first** op (it always runs) and of the last op: `cleanup([items, report(...)])`. It waits for both, and still runs when the last op was skipped (an empty `.expand`, a branch not taken). With the last op alone as its input, it would be skipped too.
+2. *Runs that fail:* `@dg.run_status_sensor(run_status=dg.DagsterRunStatus.FAILURE, monitored_jobs=[job], request_job=cleanup_job)` starts a one-op job with the same function, the same `RetryPolicy` and the run's partition or id. A failed run has ended completely, so no other step is still using what the cleanup removes. Skip it when the cleanup step itself was what failed. Add `CANCELED` if a stopped run must be cleaned up too.
+Header: `<task>: replaced by op `cleanup` in job `<job>`; after a failed run, by job `<job>_cleanup``. Record: `- trigger rules: preserved: all_done as a last op, and as a job started by a run-status sensor after a failure (the sensor must be on)`.
+
+**Do not use the executor setting `require_upstream_step_success: false` for this.** With it a step starts as soon as its inputs exist, **not** when its upstream steps have ended (checked on Dagster 1.13.35):
+- under the multiprocess executor (the default) a cleanup fed by a `done` signal yielded before the work runs **while the work is still going on**, and can delete files in use;
+- a `list` input with a skipped upstream never becomes complete: the run **hangs** instead of ending;
+- when something further up fails, the steps between never start, never send `done`, and the cleanup does not run at all.
+
+**Do not delete shared files from a `failure_hook` when steps run side by side** (mapped steps, parallel branches): the hook runs as soon as one step fails, while its siblings are still working.
 
 **`all_done` tail below a task that may fail, without the executor setting:** the failing upstream catches its own error after its last retry and returns `dg.Output(None, metadata={"airflow/state": "failed", "error": str(e)})`; the tail is an ordinary asset below it. Raise while `context.retry_number` is below the retry count so retries still apply. Declare that the Dagster step succeeds and a failure hook will not fire (write the `on_failure_callback` effect in the asset).
 
@@ -191,7 +201,7 @@ Never make the teardown wait in code for another step (polling the event log): i
 
 Hooks reference: [Dagster hooks](https://dagster.io/docs/api/dagster/hooks) (`@failure_hook`, `@success_hook`, `HookContext`).
 
-**Full Airflow semantics, including nested scopes: an executor that waits for upstream steps to finish, not succeed.** Configure the job's executor with `step_dependency_config: {require_upstream_step_success: false}`. Each worker yields a `Nothing` output `done` **before** its work, and the teardown takes that `done` (plus the setup's value) as inputs. A failed worker then still lets its teardown run as its own step, and work below the teardown (an outer worker after an inner teardown) runs too, as in Airflow. Every other step still needs its inputs, so nothing else runs after a failure: only ops fed a `done` signal do. Prefer this when teardowns are ops in a job (a DAG that persists nothing) or when work sits below a teardown. Limit in a **chain** of workers (`w1 >> w2 >> teardown`): if `w1` fails, `w2` never starts, so its `done` never arrives and the teardown step does not run (a fan-in list of `done` signals does not help; verified on Dagster 1.13.35). Keep the `failure_hook` on the earlier workers for that case, and declare that the teardown then runs inside the hook and its step shows as not run.
+**Nested scopes on the in-process executor.** Only on `in_process_executor`, where one step runs at a time: on the multiprocess executor the teardown would start while the worker is still working (Trigger rules above), and no op in such a job may have a `list` input with an upstream that can be skipped. Configure it with `step_dependency_config: {require_upstream_step_success: false}`. Each worker yields a `Nothing` output `done` **before** its work, and the teardown takes that `done` (plus the setup's value) as inputs. A failed worker then still lets its teardown run as its own step, and work below the teardown (an outer worker after an inner teardown) runs too, as in Airflow. Every other step still needs its inputs, so nothing else runs after a failure: only ops fed a `done` signal do. Prefer this when teardowns are ops in a job (a DAG that persists nothing) or when work sits below a teardown. Limit in a **chain** of workers (`w1 >> w2 >> teardown`): if `w1` fails, `w2` never starts, so its `done` never arrives and the teardown step does not run (a fan-in list of `done` signals does not help; verified on Dagster 1.13.35). Keep the `failure_hook` on the earlier workers for that case, and declare that the teardown then runs inside the hook and its step shows as not run.
 
 ```python
 def maybe_fail(name: str) -> None:       # stands in for the task's real work
@@ -221,8 +231,8 @@ def outer_worker(cluster: str):           # below inner_teardown: runs after an 
 def outer_teardown(cluster: str) -> None:
     pass
 
-# Every step waits for its upstream steps to finish, not to succeed. A step still never
-# runs without its inputs, so only ops fed a "done" signal (the teardowns) run after a failure.
+# A step starts once its inputs exist, even if the upstream step failed afterwards. In-process
+# only: elsewhere it would start while that step is still running. A step never runs without its inputs, so only ops fed a "done" signal (the teardowns) run after a failure.
 teardown_executor = dg.in_process_executor.configured(
     {"step_dependency_config": {"require_upstream_step_success": False}}
 )
@@ -235,7 +245,7 @@ def nested_setup_teardown():
     outer_teardown(cluster, worker_done=outer_worker(after_inner))
 ```
 
-Limits: `execute_in_process` and `dg.materialize` replace the job's executor and ignore this config, so test with `dg.execute_job(dg.reconstructable(...))` (examples.md, 7) and say in the decision record that in-process runs stop at the first failure. The setting applies to the whole job: give every op its real inputs so it cannot start early. A teardown that fails fails the run (Airflow ignores teardown results): declare it if a teardown can fail. Record: `- setup/teardown: preserved (executor require_upstream_step_success=false; teardowns run after failed workers as their own steps)`.
+Limits: `execute_in_process` and `dg.materialize` replace the job's executor and ignore this config, so test with `dg.execute_job(dg.reconstructable(...))` (examples.md, 7) and say in the decision record that in-process runs stop at the first failure. The setting applies to the whole job: give every op its real inputs. A teardown that fails fails the run (Airflow ignores teardown results): declare it if a teardown can fail. Record: `- setup/teardown: preserved (executor require_upstream_step_success=false; teardowns run after failed workers as their own steps)`.
 
 If you cannot use it (the steps are assets in a `graph_asset` launched by automation, or the team runs jobs in process), use the failure-hook pattern above and, for nested scopes, declare that work below an inner teardown does not run after an inner failure.
 
