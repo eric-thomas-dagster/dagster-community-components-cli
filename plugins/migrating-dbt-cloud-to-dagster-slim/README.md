@@ -2,7 +2,7 @@
 
 A skill that helps Claude move dbt Cloud jobs to dbt Core orchestrated by Dagster. The dbt project is not rewritten: dagster-dbt runs it, models, seeds and snapshots become assets, and tests become asset checks. What moves is everything dbt Cloud did around the project: each job's steps and selection, its flags and job-level environment variables, schedules and job-completion triggers, source freshness, run-operations, timeouts, and the deployment environments' connections (as `profiles.yml`).
 
-It works one job at a time: Claude reads the Admin API export, writes a short fact sheet per job, rebuilds it as an `asset_job` with dbt's own selection, a schedule or trigger, freshness checks and run-operation assets, and checks the result against ten acceptance checks before calling a job done. The key check compares the Dagster job's assets and checks with `dbt ls` of the dbt Cloud job's steps. Every difference (CI jobs, deferral, the Semantic Layer, docs hosting, and others) is written down with a code.
+It works one job at a time: Claude reads the jobs (the Admin API export, the account's Terraform, or `dbt-jobs-as-code` YAML), writes a short fact sheet per job, rebuilds it as an `asset_job` with dbt's own selection, a schedule or trigger, freshness checks and run-operation assets, and checks the result against ten acceptance checks before calling a job done. The key check compares the Dagster job's assets and checks with `dbt ls` of the dbt Cloud job's steps. dbt projects that read each other's models (dbt Mesh) keep doing so: their `ref`s are resolved with dbt-loom, and the assets are linked across projects. Every difference (CI jobs, deferral, the Semantic Layer, docs hosting, and others) is written down with a code.
 
 ```yaml
 # dbt Cloud job 2002: dbt build --select tag:weekly+ --full-refresh, Sundays 03:00 UTC
@@ -50,6 +50,7 @@ If you have the older `dagster-expert` plugin installed, uninstall it (`/plugin 
 
 - `skills/migrating-dbt-cloud-to-dagster-slim/SKILL.md`: the workflow, hard rules and acceptance checks.
 - `skills/migrating-dbt-cloud-to-dagster-slim/references/mapping.md`: export fields to Dagster and dbt Core: environments, connections and `profiles.yml`, environment variables, jobs, steps and flags.
+- `skills/migrating-dbt-cloud-to-dagster-slim/references/job-files.md`: jobs defined in Terraform or `dbt-jobs-as-code` YAML.
 - `skills/migrating-dbt-cloud-to-dagster-slim/references/project-layout.md`: every file to write, tested: the `DbtProjectComponent` subclass, job folders, the completion trigger (`event_automation`, with a hand-written sensor fallback for older library versions), freshness, optional production dbt state and docs site (`dbt_artifacts_store`, `dbt_docs_site`), the acceptance pytest, a CI template.
 - `skills/migrating-dbt-cloud-to-dagster-slim/references/differences.md`: every difference code and what to write.
 - `skills/migrating-dbt-cloud-to-dagster-slim/references/intake-and-cutover.md`: the Admin API export, customer questions, whole-account migration, cutover.

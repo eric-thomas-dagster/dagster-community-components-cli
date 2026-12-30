@@ -45,12 +45,23 @@ For each project: the git URL (`repository.remote_url`), the branch production d
 - **Code locations**: one for the account, or one per dbt Cloud project. With several, a completion trigger across them needs `monitored_jobs`.
 - **A scratch target for validation**, or agreement to validate on DuckDB only.
 - **The cutover window**, and who turns dbt Cloud schedules off.
+- **When the jobs come from Terraform or YAML**: what [job-files.md](job-files.md#what-the-files-leave-out) lists as missing.
+- **Does a pull request build write to production?** When `generate_schema_name` ignores the target schema for some models and CI uses the production database, it does (`CI_WRITES_PRODUCTION`). Check the macro; ask which database CI uses.
+
+## Checking without the warehouse
+
+The local DuckDB run proves the wiring: the job starts, builds the right nodes in the right order, runs the tests and applies the flags. It does not prove warehouse-specific SQL.
+
+1. Load the definitions and compare selections first. These need no database at all (`dbt parse`, `dbt ls`).
+2. Run the job on DuckDB. If models fail only because DuckDB lacks a function or a statement (`MERGE` in a run-operation, `QUALIFY` variants, `dateadd`, a warehouse's own types), list them and stop there: `LOCAL_RUN_PARTIAL`.
+3. Then ask for a scratch schema on the real warehouse, by name, and run there once approved (hard rule 7). This is the real check for those models.
+4. A set of DuckDB macros that imitate the warehouse is optional. If you write one, keep it outside the project's code and call its results a wiring check, not parity.
 
 ## Migrating a whole account
 
 1. **Inventory** every project and job (SKILL.md step 2) into `rewrite/inventory.md`: kind, environment, MECH / JUDG / NONE, upstream job for triggered jobs.
 2. **Project-level pieces once** (SKILL.md step 3), by the coordinator, before any job: the Dagster project, each dbt project copy, `profiles.yml`, the subclass, each project's `dbt/defs.yaml`, the shared `freshness/defs.yaml`, `.env.example`. Run `dg check defs` once on the empty jobs tree. Pin one dbt minor version for the whole Dagster project (the newest in use; `DBT_VERSION_UNIFIED` for the others).
-3. **One job per subagent** (the `dbt-cloud-job-migrator` agent). Order: upstream jobs before the jobs they trigger, so the trigger can name a real Dagster job. Give each agent the job id, the export folder, the project folder and the job folder it may write. Agents write only `defs/<project>/jobs/<slug>_<id>/`, `defs/<project>/triggers/<slug>_<id>.py`, `rewrite/job_<id>.md` and their test file; changes to shared files (`profiles.yml`, the subclass, `freshness/defs.yaml`, `.env.example`) are proposed in the agent's report and applied by the coordinator.
+3. **One job per subagent** (the `dbt-cloud-job-migrator` agent). Order: upstream jobs before the jobs they trigger, so the trigger can name a real Dagster job. Give each agent the job id, the export folder, the project folder and the job folder it may write. Agents write only `defs/<project>/jobs/<slug>_<id>/`, `defs/<project>/triggers/<slug>_<id>/`, `rewrite/job_<id>.md` and their test file; changes to shared files (`profiles.yml`, the subclass, `freshness/defs.yaml`, `.env.example`) are proposed in the agent's report and applied by the coordinator.
 4. **Merge and check**: after each batch, `dg check defs` and the selection test over all jobs; a job name or asset key that collides is fixed by the coordinator.
 5. **Log** each unit in `rewrite/migration-log.md`: job, status (converted, deferred, skipped), MECH / JUDG, differences, acceptance results, what the user must confirm.
 

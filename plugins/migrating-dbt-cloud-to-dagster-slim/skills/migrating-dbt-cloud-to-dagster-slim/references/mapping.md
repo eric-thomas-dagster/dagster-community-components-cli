@@ -5,10 +5,12 @@ dbt Core runs the dbt project unchanged. These tables cover what dbt Cloud did a
 ## Contents
 
 - [Account, projects, environments](#account-projects-environments)
+- [Choosing the dbt version](#choosing-the-dbt-version)
 - [Connections and profiles.yml](#connections-and-profilesyml)
 - [Environment variables](#environment-variables)
 - [Jobs](#jobs)
 - [Steps and flags](#steps-and-flags)
+- [Asset and check keys](#asset-and-check-keys)
 - [Run statuses](#run-statuses)
 
 ## Account, projects, environments
@@ -22,16 +24,26 @@ dbt Core runs the dbt project unchanged. These tables cover what dbt Cloud did a
 | No deployment environment | only a development environment | The project is deferred: nothing in dbt Cloud runs it on a schedule |
 | Development environment | `type: development` | Not converted: developers keep a local profile (the `local_duckdb` output helps) |
 | Second deployment environment (staging) | its own jobs | The same code as a second Dagster deployment, `DBT_TARGET=<that output>`; its jobs are deferred in the primary conversion with that instruction |
-| dbt version | `environment.dbt_version` (`1.9.0-latest`, or a release track `latest` / `compatible` / `extended`) | `dbt-core~=1.9.0` plus the adapter at the same minor; a release track becomes `dbt-core>=1.10` with a note to pin the version you test with |
+| dbt version | `environment.dbt_version` (`1.9.0-latest`, or a release track `latest` / `compatible` / `extended`) | `dbt-core~=1.9.0` plus the adapter at the same minor; a release track names no version: choose one (below) and pin it |
 | Custom branch | `use_custom_branch`, `custom_branch` | The branch to check out when copying the project |
 | Exposures, metrics, semantic models in the manifest | `target/manifest.json` after `dbt parse` | The enriched fallback component with only the matching options on (project-layout.md) |
 | Semantic Layer | `projects[].semantic_layer_config_id` set, or the manifest has `semantic_models`, `metrics` or `saved_queries` | `SEMANTIC_LAYER` (lost) on the project |
-| dbt Mesh | `dependencies.yml` in the dbt project with a `projects:` list | `MESH` (lost) on the project, naming those projects |
+| dbt Mesh | `dependencies.yml` in the dbt project with a `projects:` list | The enriched component's `upstream_projects`, one entry per project the `ref`s reach, direct or not (project-layout.md): `MESH` (changed). When an upstream project's repository and manifest are both missing: `MESH_UNRESOLVED` (lost) and the project is deferred, because dbt Core cannot parse it |
 | Two projects with the same `profile:` in `dbt_project.yml` | | The second profile becomes `<profile>_<project slug>` in its `profiles.yml`, and its dbt component, `dbt_command_asset` (`profile:`) and `freshness_check` (`dbt_profile:`) name it |
+
+## Choosing the dbt version
+
+A release track (`latest`, `compatible`, `extended`, `versionless`, or a Fusion one) says what dbt Cloud installs on the day, not a version. Pick one dbt Core minor, pin it (`dbt-core~=1.X.0`), and record `DBT_VERSION` with the reason:
+
+1. Ask which version a recent run used (the run's log says it). Use that minor when it is a dbt Core one.
+2. Otherwise take the newest minor the adapter and dagster-dbt support, and run `dbt parse` on **every** project with it.
+3. If a project does not parse, try the minor before it, and say what the older one leaves out. Example: dbt 1.12 reads a `semantic_model:` written on a model and then demands a time spine; dbt 1.10 skips that block with no error, so the project loads but its semantic models are missing. An older minor may also be out of support. Adding what the newer version asks for is a change to the dbt project: propose it, do not make it.
+
+**Fusion** (`latest-fusion`, `fusion-stable`, `fusion-extended`, `fusion-nightly`, or a v2 track): `FUSION_ENGINE` (changed). dbt Core is the default replacement. dagster-dbt can run the Fusion executable instead (it uses `dbtf` when that is on `PATH`, or the project's `dbt_executable`); offer this when the user depends on Fusion, after checking the current dagster-dbt docs. Fusion does not load dbt-loom, so a project with `upstream_projects` needs dbt Core.
 
 ## Connections and profiles.yml
 
-The connection comes from `environment.connection` (`type`, `details`; older exports `connection_details.fields.<name>.value`), else from `connections.json` by the environment's `connection_id`, else by the project's `connection_id`. The connection type is `connection.type`, else `credentials.type`, else `adapter_version`, lower-cased with a trailing `_v<N>` removed (`snowflake_v0` -> `snowflake`); the credentials from `environment.credentials` (`user`, `schema` / `dataset`, `threads`, `auth_type`, `target_name`). `extended_attributes` are applied on top, as dbt Cloud does (skip credential keys in them). Connection settings are written as literals; every credential is `{{ env_var('DBT_<ENV>_<FIELD>') }}` with no default, where `<ENV>` is the environment name upper-cased with non-alphanumerics as `_` (Production -> `DBT_PRODUCTION_PASSWORD`). `threads` defaults to 4.
+The connection comes from `environment.connection` (`type`, `details`; older exports `connection_details.fields.<name>.value`), else from `connections.json` by the environment's `connection_id`, else by the project's `connection_id`. The connection type is `connection.type`, else `credentials.type`, else `adapter_version`, lower-cased with a trailing `_v<N>` removed (`snowflake_v0` -> `snowflake`); the credentials from `environment.credentials` (`user`, `schema` / `dataset`, `threads`, `auth_type`, `target_name`). `extended_attributes` are applied on top, as dbt Cloud does (skip credential keys in them). Connection settings are written as literals; every credential is `{{ env_var('DBT_<ENV>_<FIELD>') }}` with no default, where `<ENV>` is the environment name upper-cased with non-alphanumerics as `_` (Production -> `DBT_PRODUCTION_PASSWORD`). When several dbt Cloud projects have an environment of the same name but not the same credentials, add the project: `DBT_<PROJECT>_<ENV>_<FIELD>`. `threads` defaults to 4.
 
 | `connection.type` | dbt adapter, pip package | Literal settings | Credential env vars |
 |---|---|---|---|
@@ -81,10 +93,11 @@ Credential-looking names (case-insensitive substrings): `pass` (covers `password
 | CI job | `job_type: ci`, `triggers.github_webhook` / `git_provider_webhook`, `run_compare_changes` | Deferred (`CI_JOB`, `ADVANCED_CI`); the CI template |
 | Merge job | `job_type: merge`, `triggers.on_merge` | Deferred (`MERGE_JOB`); the deploy pipeline |
 | Deferral | `deferring_environment_id`, `deferring_job_definition_id` | Not carried (`DEFERRAL`), unless the user names a store: `dbt_artifacts_store` + the enriched component's `defer_config` (project-layout.md) |
-| State-aware orchestration | `job_type: adaptive` | `STATE_AWARE` (lost) |
+| State-aware orchestration | `job_type: adaptive`, `cost_optimization_features` with `state_aware_orchestration` or `dbt_state`, or `force_node_selection: false` (older) | `STATE_AWARE` (changed): every run builds every selected model |
+| Both triggers | `triggers.schedule` and a completion trigger | Both: the `cron_schedule` and the `event_automation` (`DOUBLE_TRIGGER`) |
 | Timeout | `execution.timeout_seconds` | `dagster/max_runtime` run tag (needs run monitoring) |
 | Job dbt version | `dbt_version` on the job | `JOB_DBT_VERSION` (changed) |
-| Job name in Dagster | `name` | `dbt_cloud_<slug>`; folder `defs/<project>/jobs/<slug>_<id>/` |
+| Job name in Dagster | `name` | `dbt_cloud_<slug>`; folder `defs/<project>/jobs/<slug>_<id>/`. When projects share job names ("Production build" in each), use `dbt_cloud_<project>_<slug>` for all of them |
 
 ## Steps and flags
 
@@ -104,8 +117,9 @@ Split each step with shell rules (`shlex`); drop a leading `dbt`. The command is
 | `--select`, `-s`, `--models`, `-m` (several values up to the next flag, or `--select=x`) | Selection |
 | `--exclude` | Selection |
 | `--selector <name>` | YAML selector from `selectors.yml` |
-| `--resource-type`, `--resource-types` | Restricts the step's nodes |
+| `--resource-type`, `--resource-types` | Restricts the step's nodes. `saved_query` / `semantic_model` / `metric` / `exposure` build nothing on dbt Core: `SEMANTIC_LAYER` |
 | `--vars`, `--target`/`-t`, `--threads`, `--warn-error-options`, `--indirect-selection`, `--event-time-start`, `--event-time-end` (take a value) | Carried in `dbt_cloud/cli_args` (`--target` is dropped: `TARGET_FLAG_DROPPED`) |
+| `--generate-info-schema`, `--write-catalog`, `--log-*`, `--quiet`, `--debug`, `--no-use-colors` | Change only what dbt prints or writes beside the build (the first two are not dbt Core flags): dropped, said in the header, no code |
 | `--full-refresh`/`-f`, `--fail-fast`/`-x`, `--warn-error`, `--empty`, `--store-failures`, `--no-partial-parse` | Carried in `dbt_cloud/cli_args` |
 | `--state`, `--defer-state` (value), `--defer`, `--favor-state`, `--no-defer` | State: the job is deferred (`STATE_SELECTION`) |
 | a selection method `state:`, `result:`, `source_status:` (also after `+`, `@` or `,`) | State: deferred |
@@ -120,7 +134,17 @@ Carried flags: only those every node step has are kept (as flag-value pairs); th
 
 Accept the candidate when `dbt ls --select <candidate select> --exclude <candidate exclude>` gives the same unique ids as the union of each step's own `dbt ls`. Otherwise (different excludes that do not reduce to one, several `--selector` steps, resource types one selection cannot express) list the resolved keys and record `SELECTION_RESOLVED` with the reason.
 
-**Asset and check keys** (the default dagster-dbt translator): a model, seed or snapshot is `<name>` (one key part); a source table is `<source_name>/<table_name>`; a test attached to one model is the check `<model>:<test name>`. Source tests and singular tests on several models have no single asset: dagster-dbt runs them inside the build and reports them as observations (`TESTS_NOT_CHECKS`). If the project overrides the translator (a subclass or `translation:` in the component), use its keys.
+## Asset and check keys
+
+The default dagster-dbt key of a model, seed or snapshot depends on the project's configuration:
+
+| Node | Key |
+|---|---|
+| no custom schema | `<name>` |
+| `schema` / `+schema` configured | `<custom schema>/<name>`: `+schema: staging` gives `staging/stg_orders` |
+| a versioned model | the alias in place of the name: `dim_station_v1` |
+
+So most real projects have two-part keys, and `asset_keys`, `asset_check_keys` and `deps` must use them. Read the keys from `dg list defs --json`, never guess them. (`dbt_selection` needs no keys.) A source table is `<source_name>/<table_name>`; a test attached to one model is the check `<model key>:<test name>`. Source tests and singular tests on several models have no single asset: dagster-dbt runs them inside the build and reports them as observations (`TESTS_NOT_CHECKS`). Unit tests also run in the build and are not checks. If the project overrides the translator (a subclass or `translation:` in the component), use its keys.
 
 ## Run statuses
 

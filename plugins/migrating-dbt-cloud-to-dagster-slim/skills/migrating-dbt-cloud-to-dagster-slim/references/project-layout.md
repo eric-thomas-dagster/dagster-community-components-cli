@@ -1,6 +1,6 @@
 # Project layout: the files to write
 
-Every file below was loaded with `dg check defs` and its jobs checked with `pytest` and `dg launch` on Dagster 1.13.35, dagster-dbt 0.29.35, dbt-core 1.10 with dbt-duckdb, and `dagster-community-components` 0.10.280 (the `event_automation` completion trigger: its sensors on 0.10.282), using the jaffle_shop project and a synthetic dbt Cloud export. Copy the shapes; check fields with each component's schema for your version.
+Every file below was loaded with `dg check defs` and its jobs checked with `pytest` and `dg launch` on Dagster 1.13.35, dagster-dbt 0.29.35, dbt-core 1.10 with dbt-duckdb, and `dagster-community-components` 0.10.280 (the `event_automation` completion trigger: its sensors on 0.10.282; `upstream_projects` and the acceptance test's selection part on 0.10.327), using the jaffle_shop project with a synthetic dbt Cloud export, and four real linked projects. The jaffle_shop project sets no `+schema`, so its keys have one part (`orders`); yours probably have two (`marts/orders`, see [Asset and check keys](mapping.md#asset-and-check-keys)). Copy the shapes; check fields with each component's schema for your version.
 
 ## Contents
 
@@ -13,6 +13,7 @@ Every file below was loaded with `dg check defs` and its jobs checked with `pyte
 - [A completion trigger](#a-completion-trigger)
 - [Source freshness](#source-freshness)
 - [The enriched fallback](#the-enriched-fallback)
+- [Refs to other dbt projects](#refs-to-other-dbt-projects)
 - [Production state, deferral and docs (optional)](#production-state-deferral-and-docs-optional)
 - [The acceptance test](#the-acceptance-test)
 - [CI template](#ci-template)
@@ -44,7 +45,7 @@ Every file below was loaded with `dg check defs` and its jobs checked with `pyte
 Create the project with `uvx create-dagster project <name> --uv-sync`. It already has `registry_modules = ["<pkg>.components.*"]` under `[tool.dg.project]` and a `definitions.py` that calls `load_from_defs_folder`; keep both. Then:
 
 ```
-uv add dagster-dbt "dagster-community-components>=0.10.282" "dbt-core~=1.9.0" "dbt-snowflake~=1.9.0" pyyaml
+uv add dagster-dbt "dagster-community-components>=0.10.327" "dbt-core~=1.9.0" "dbt-snowflake~=1.9.0" pyyaml
 uv add --dev pytest "dbt-duckdb~=1.9.0"
 ```
 
@@ -425,7 +426,7 @@ With `evaluation: dbt` the check runs `dbt source freshness --select source:<sou
 
 ## The enriched fallback
 
-Only for a project whose manifest has exposures, metrics or semantic models (`jq '.exposures, .metrics, .semantic_models | length' target/manifest.json` after `dbt parse`). `src/<pkg>/components/dbt_cloud_enriched_project.py`:
+Only for a project with refs to other dbt projects (next section) or whose manifest has exposures, metrics or semantic models (`jq '.exposures, .metrics, .semantic_models | length' target/manifest.json` after `dbt parse`). `src/<pkg>/components/dbt_cloud_enriched_project.py`:
 
 ```python
 """The fallback base for a migrated dbt project with exposures, metrics or semantic models (the registry's EnrichedDbtProjectComponent)."""
@@ -438,7 +439,37 @@ class DbtCloudEnrichedProjectComponent(DbtCloudJobTags, EnrichedDbtProjectCompon
     """The registry's EnrichedDbtProjectComponent that also applies the `dbt_cloud/cli_args` and `dbt_cloud/env` run tags."""
 ```
 
-Import it from its module path, never `dagster_community_components.EnrichedDbtProjectComponent` (a lazy stub that cannot be subclassed); importing the module patches two dagster-dbt internals, which is why it lives in its own file. In the project's `defs.yaml`, set `type: <pkg>.components.dbt_cloud_enriched_project.DbtCloudEnrichedProjectComponent` and turn on only what the manifest has: `include_exposures: true` and `emit_exposures_as_assets: true` for exposures, `include_metrics: true`, `include_semantic_models: true`. It also has `dbt_docs_url`, `derive_freshness_policies`, `emit_contract_checks`, `external_packages` (dbt Mesh) and `defer_config` (`--state` / `--defer`), off unless the user asks.
+Import it from its module path, never `dagster_community_components.EnrichedDbtProjectComponent` (a lazy stub that cannot be subclassed); importing the module patches two dagster-dbt internals, which is why it lives in its own file. In the project's `defs.yaml`, set `type: <pkg>.components.dbt_cloud_enriched_project.DbtCloudEnrichedProjectComponent` and turn on only what the manifest has: `include_exposures: true` and `emit_exposures_as_assets: true` for exposures, `include_metrics: true`, `include_semantic_models: true`. It also has `dbt_docs_url`, `derive_freshness_policies`, `emit_contract_checks`, `external_packages` (shows another project's models as external assets; not needed with `upstream_projects`) and `defer_config` (`--state` / `--defer`), off unless the user asks.
+
+## Refs to other dbt projects
+
+For a project whose `dependencies.yml` lists `projects:` (dbt Mesh). dbt Core cannot parse `ref('other_project', 'model')` alone. The enriched component resolves it with dbt-loom: `uv add "dagster-community-components>=0.10.327" dbt-loom`. Nothing is added to the dbt project.
+
+```yaml
+# dbt project weather_transport reads models of weather_foundation and weather_climate.
+type: <pkg>.components.dbt_cloud_enriched_project.DbtCloudEnrichedProjectComponent
+attributes:
+  project:
+    project_dir: "{{ project_root }}/src/<pkg>/dbt_projects/weather_transport"
+    profiles_dir: "{{ project_root }}/src/<pkg>/dbt_profiles/weather_transport"
+  upstream_projects:                       # in order: a project after the ones it reads itself
+    - name: weather_foundation             # the `name:` in its dbt_project.yml
+      project_dir: "{{ project_root }}/src/<pkg>/dbt_projects/weather_foundation"
+      profiles_dir: "{{ project_root }}/src/<pkg>/dbt_profiles/weather_foundation"
+    - name: weather_climate                # reads weather_foundation, so it comes second
+      project_dir: "{{ project_root }}/src/<pkg>/dbt_projects/weather_climate"
+      profiles_dir: "{{ project_root }}/src/<pkg>/dbt_profiles/weather_climate"
+  translation:
+    key: "{{ node.package_name }}/{{ node.alias }}"     # the same rule in every linked project, so the keys meet
+    group_name: weather_transport
+```
+
+- List every project the refs reach, also through another one. An entry can have `manifest_path` (a published `manifest.json`) instead of `project_dir`.
+- Each linked project keeps its own component and its own jobs. The upstream models are not built here; this project's models depend on the assets of the project that builds them. `dbt_selection` with `fqn:*` and `project: weather_transport` selects only its own models.
+- Use the same `translation.key` in all linked projects, or in none.
+- Upstream models are found where their own profile puts them: the same database, or one this project's credentials can read. For a local check, point the linked projects' `local_duckdb` outputs at one file, and run the upstream job first.
+- dbt-loom is a dbt Core plugin; Fusion does not load it.
+- When you run `dbt ls` yourself for the acceptance test, dbt needs the same upstream manifests: write a dbt-loom config file that lists them and name it in the test's `LOOM`.
 
 ## Production state, deferral and docs (optional)
 
@@ -482,11 +513,12 @@ Add `jaffle_analytics_dbt_docs` to that job's `asset_keys`; the job's `DOCS` lin
 
 ## The acceptance test
 
-`tests/test_dbt_cloud_jobs.py`: selection equals `dbt ls` of the steps (check 3), tags and schedules (checks 4 and 5), the completion trigger (check 5). Run it with the project's venv active and `DBT_TARGET=local_duckdb`.
+`tests/test_dbt_cloud_jobs.py`: selection equals `dbt ls` of the steps (check 3), tags and schedules (checks 4 and 5), the completion trigger (check 5). Run it with the project's venv active, `DAGSTER_IS_DEV_CLI=1` (so the dbt projects are prepared) and `DBT_TARGET=local_duckdb`.
 
 ```python
 """Acceptance checks 3 to 5 for the migrated dbt Cloud jobs."""
 import json
+import os
 import subprocess
 import time
 from pathlib import Path
@@ -497,27 +529,29 @@ import pytest
 from dbtmig.definitions import defs
 
 ROOT = Path(__file__).resolve().parents[1] / "src" / "dbtmig"
-PROJECT = ROOT / "dbt_projects" / "jaffle_analytics"
-PROFILES = ROOT / "dbt_profiles" / "jaffle_analytics"
 
-# job -> the dbt ls arguments of each node step (from the fact sheet), and the keys the job adds (run-operations, freshness)
+# job -> (dbt project folder, the dbt ls arguments of each node step (from the fact sheet), what the job adds: run-operation keys, freshness checks)
 JOBS = {
-    "dbt_cloud_nightly_build": ([["--resource-type", "seed"], ["--exclude", "tag:weekly"]],
+    "dbt_cloud_nightly_build": ("jaffle_analytics", [["--resource-type", "seed"], ["--exclude", "tag:weekly"]],
                                 {"jaffle_raw_raw_orders_freshness", "jaffle_raw_raw_payments_freshness"}),
-    "dbt_cloud_weekly_full_refresh": ([["--select", "tag:weekly+"]], set()),
-    "dbt_cloud_finance_marts_after_nightly": ([["--select", "tag:finance", "--resource-type", "model"],
-                                              ["--select", "tag:finance", "--resource-type", "test"]], set()),
-    "dbt_cloud_grants_after_staging_refresh": ([["--select", "stg_customers"]], {"dbt_cloud_grants_after_staging_refresh_grant_select"}),
+    "dbt_cloud_weekly_full_refresh": ("jaffle_analytics", [["--select", "tag:weekly+"]], set()),
+    "dbt_cloud_finance_marts_after_nightly": ("jaffle_analytics", [["--select", "tag:finance", "--resource-type", "model"],
+                                                                   ["--select", "tag:finance", "--resource-type", "test"]], set()),
+    "dbt_cloud_grants_after_staging_refresh": ("jaffle_analytics", [["--select", "stg_customers"]], {"dbt_cloud_grants_after_staging_refresh_grant_select"}),
 }
+NOT_CHECKS: dict[str, set[str]] = {}    # job -> tests dbt runs in the build that are not checks (TESTS_NOT_CHECKS, from the fact sheet)
+LOOM: dict[str, str] = {}               # dbt project -> a dbt-loom config file listing its upstream manifests (only with upstream_projects)
 
 
-def dbt_ls(args: list[str]) -> tuple[set[str], set[str]]:
+def dbt_ls(project: str, args: list[str]) -> tuple[set[str], set[str]]:
+    folder = ROOT / "dbt_projects" / project
+    env = {**os.environ, **({"DBT_LOOM_CONFIG": LOOM[project]} if project in LOOM else {})}
     out = subprocess.run(
-        ["dbt", "ls", "--project-dir", str(PROJECT), "--profiles-dir", str(PROFILES), "--target", "local_duckdb",
-         "--output", "json", "--output-keys", "name", "resource_type", *args],
-        capture_output=True, text=True, encoding="utf-8", check=True, cwd=PROJECT).stdout
+        ["dbt", "ls", "--project-dir", str(folder), "--profiles-dir", str(ROOT / "dbt_profiles" / project), "--target", "local_duckdb",
+         "--target-path", "target/ls", "--output", "json", "--output-keys", "unique_id", "name", "resource_type", *args],
+        env=env, capture_output=True, text=True, encoding="utf-8", check=True, cwd=folder).stdout
     rows = [json.loads(line) for line in out.splitlines() if line.startswith("{")]
-    return ({r["name"] for r in rows if r["resource_type"] in ("model", "seed", "snapshot")},
+    return ({r["unique_id"] for r in rows if r["resource_type"] in ("model", "seed", "snapshot")},
             {r["name"] for r in rows if r["resource_type"] == "test"})
 
 
@@ -526,19 +560,20 @@ def d() -> dg.Definitions:
     return defs()
 
 
+def dbt_id(graph, key: dg.AssetKey) -> str:
+    """The asset's dbt unique id, so the comparison does not depend on how assets are named."""
+    value = graph.get(key).metadata.get("dagster_dbt/unique_id")
+    return getattr(value, "value", value) or key.to_user_string()      # an asset that is not a dbt node keeps its key
+
+
 @pytest.mark.parametrize("job_name", sorted(JOBS))
 def test_selection_equals_dbt_ls(d, job_name):
-    steps, extra = JOBS[job_name]
-    nodes, tests = set(), set()
-    for args in steps:
-        n, t = dbt_ls(args)
-        nodes |= n
-        tests |= t
-    job = d.resolve_job_def(job_name)
-    assets = {k.to_user_string() for k in job.asset_layer.selected_asset_keys}
-    checks = {c.name for c in job.asset_layer.asset_graph.asset_check_keys}
-    assert assets - extra == nodes
-    assert checks - extra == tests
+    project, steps, extra = JOBS[job_name]
+    listed = [dbt_ls(project, args) for args in steps]
+    nodes, tests = set().union(*(n for n, _ in listed)), set().union(*(t for _, t in listed))
+    layer = d.resolve_job_def(job_name).asset_layer
+    assert {dbt_id(d.resolve_asset_graph(), k) for k in layer.selected_asset_keys} - extra == nodes
+    assert {c.name for c in layer.asset_graph.asset_check_keys} - extra == tests - NOT_CHECKS.get(job_name, set())
 
 
 def test_tags_and_schedules(d):
@@ -578,10 +613,12 @@ Check 6 then runs each job on DuckDB: `DAGSTER_HOME=$(mktemp -d) DBT_TARGET=loca
 
 ## CI template
 
-When the account has CI jobs, write `ci/dbt-slim-ci.yml` as a starting point for the user's git provider (unverified: they adapt and test it):
+When the account has CI jobs, write `ci/dbt-slim-ci.yml` as a starting point for the user's git provider (unverified: they adapt and test it). Check first whether it could write to production (`CI_WRITES_PRODUCTION` in differences.md):
 
 ```yaml
 # Replacement for dbt Cloud CI job 2005 (CI check). UNVERIFIED template: adapt and test it.
+# BEFORE USE: if generate_schema_name ignores the target schema for some models, a pull request writes to the production
+# schemas. Then use a separate CI database in the `ci` output, or change that macro.
 # It runs dbt Core on each pull request into its own schema, deferring unselected parents to production. It needs the
 # production manifest.json: publish it from the production run (upload target/manifest.json to object storage after each
 # successful production job) and download it here. Secrets come from the CI secret store, by the names in .env.example.
