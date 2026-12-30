@@ -121,3 +121,42 @@ def test_exec_sql_single_row_full_and_parameters(tmp_path, monkeypatch):
 def test_split_batches_on_go():
     assert [b.strip() for b in split_batches("SELECT 1\nGO\nSELECT 2\n")] == ["SELECT 1", "SELECT 2"]
     assert split_batches("SELECT 'GO'") == ["SELECT 'GO'"]
+
+
+def test_exec_sql_commits_each_batch_as_it_ends(tmp_path, monkeypatch):
+    """Without a transaction SSIS keeps what the batches before a failing one wrote."""
+    url = f"sqlite:///{(tmp_path / 'b.db').as_posix()}"
+    monkeypatch.setenv("SSIS_CONN_DB", url)
+    monkeypatch.delenv("SSIS_DRY_RUN", raising=False)
+    with pytest.raises(Exception, match="nowhere"):
+        exec_sql(mk(), "T", "DB", "CREATE TABLE t (a INT)\nGO\nINSERT INTO t VALUES (1)\nGO\nINSERT INTO nowhere VALUES (1)")
+    with sa.create_engine(url).connect() as c:
+        assert c.execute(sa.text("SELECT a FROM t")).fetchall() == [(1,)]
+
+
+def test_execute_process_reads_and_writes_its_variables(monkeypatch):
+    import sys
+
+    from ssis_to_dagster.runtime import exec_process
+    monkeypatch.delenv("SSIS_DRY_RUN", raising=False)
+    ctx = mk(In="abc", Out="", Err="")
+    exec_process(ctx, "P", sys.executable, "-m base64 -e -", stdin="User::In", stdout="User::Out", stderr="User::Err")
+    assert ctx.v("User::Out").strip() == "YWJj" and ctx.v("User::Err") == ""
+
+
+@pytest.mark.parametrize("short_rows", [True, False])
+def test_a_flat_file_row_that_ends_early(tmp_path, monkeypatch, short_rows):
+    from ssis_to_dagster.runtime import _df_flat_source
+    f = tmp_path / "f.csv"
+    f.write_bytes(b"a,b,c\r\n1,2,3\r\n4\r\n")
+    monkeypatch.delenv("SSIS_DRY_RUN", raising=False)
+    monkeypatch.setenv("SSIS_FILE_F", str(f))
+    ctx = Ctx("P", [], {}, {"F": {"kind": "FLATFILE"}}, log=lambda *a: None)
+    comp = {"name": "Src", "conn": "F", "file_columns": [{"name": n, "delimiter": ","} for n in "abc"], "header": True, "codepage": 1252, "retain_nulls": True,
+            "columns": [(n, n, "wstr", 10, 0) for n in "abc"], "output": "Out", "short_rows": short_rows}
+    if short_rows:
+        out = _df_flat_source(ctx, "T", comp, {})["Out"]
+        assert out["a"].tolist() == ["1", "4"] and out["b"].isna().tolist() == [False, True] and out["c"].isna().tolist() == [False, True]
+    else:
+        with pytest.raises(SsisError, match="1 column"):
+            _df_flat_source(ctx, "T", comp, {})

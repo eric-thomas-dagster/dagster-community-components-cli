@@ -1,7 +1,7 @@
 """Registry component mappings for top-level tasks of a split package (see `convert.component_for`).
 
 Each mapping returns a list of `Part`s: one defs.yaml each. A task becomes one part (an Execute SQL on `sql_asset`, a File System task on
-`cloud_storage_copy_asset`) or, for a data flow, a small pipeline of DataFrame assets (a `dataframe_from_sql` source, a `dataframe_transform_chain`,
+`object_store_copy_asset`, `fsspec_delete_asset`) or, for a data flow, a small pipeline of DataFrame assets (a `dataframe_from_sql` source, a `dataframe_transform_chain`,
 `dataframe_to_table` / `dataframe_to_excel` sinks; or one `pivot`, `lookup` or `scd_type_2` asset). A mapping that does not fit returns
 (None, reason) and the task stays generated Python (or a stub), never a guess.
 
@@ -16,12 +16,13 @@ import re
 from dataclasses import dataclass, field
 
 HAS_DRY_RUN = {"SqlAssetComponent", "SQLToDatabaseAssetComponent", "EmailSendAssetComponent", "ShellCommandAssetComponent", "FileToDatabaseAssetComponent",
-               "FtpTransferAssetComponent", "CloudStorageCopyAssetComponent", "DataframeToExcelComponent", "DataframeFromSqlComponent",
+               "FtpTransferAssetComponent", "ObjectStoreCopyAssetComponent", "FsspecDeleteAssetComponent", "DataframeToExcelComponent", "DataframeFromSqlComponent",
                "DataframeToTableComponent", "LookupComponent", "PivotComponent", "ScdType2Component"}
-KEY_FIELD = {"SqlAssetComponent": "asset_key", "EmailSendAssetComponent": "asset_key", "CloudStorageCopyAssetComponent": "asset_key"}
+KEY_FIELD = {"SqlAssetComponent": "asset_key", "EmailSendAssetComponent": "asset_key"}
 RID = {"SqlAssetComponent": "sql_asset", "SQLToDatabaseAssetComponent": "sql_to_database_asset", "EmailSendAssetComponent": "email_send_asset",
        "ShellCommandAssetComponent": "shell_command_asset", "FileToDatabaseAssetComponent": "file_to_database_asset",
-       "FtpTransferAssetComponent": "ftp_transfer_asset", "CloudStorageCopyAssetComponent": "cloud_storage_copy_asset",
+       "FtpTransferAssetComponent": "ftp_transfer_asset", "ObjectStoreCopyAssetComponent": "object_store_copy_asset",
+       "FsspecDeleteAssetComponent": "fsspec_delete_asset",
        "DataframeFromSqlComponent": "dataframe_from_sql", "DataframeTransformChainComponent": "dataframe_transform_chain",
        "DataframeToTableComponent": "dataframe_to_table", "DataframeToExcelComponent": "dataframe_to_excel", "PivotComponent": "pivot",
        "LookupComponent": "lookup", "ScdType2Component": "scd_type_2"}
@@ -117,11 +118,9 @@ def ftp_task(proj, pkg, e):
     return [Part("", "FtpTransferAssetComponent", attrs, terminal=True), res], notes
 
 
-FS_OPS = {"CreateDirectory": "create_directory", "DeleteDirectory": "delete_directory", "DeleteDirectoryContent": "delete_directory_contents"}
-
-
 def fs_task(proj, pkg, e):
-    """File System Task on literal file connections -> cloud_storage_copy_asset (copy / move, or a directory operation)."""
+    """File System Task on literal file connections -> object_store_copy_asset (copy, move, create a folder) or fsspec_delete_asset
+    (delete a file, or a folder's files)."""
     pr = e.props
     op = pr.get("TaskOperationType", "CopyFile")
     if pr.get("TaskIsSourceVariable") == "True" or pr.get("TaskIsDestinationVariable") == "True":
@@ -130,27 +129,34 @@ def fs_task(proj, pkg, e):
     if src is None:
         return None, "the source is not a file connection without expressions"
     ow = pr.get("TaskOverwriteDestFile", pr.get("TaskOverwriteDestination", "False")) == "True"
-    if op in FS_OPS:
-        attrs = {"source_path": path_tpl(src), "file_operation": FS_OPS[op]}
-        if op == "CreateDirectory" and not ow:
-            attrs["fail_if_directory_exists"] = True
-        return [Part("", "CloudStorageCopyAssetComponent", attrs, terminal=True)], [f"runs on cloud_storage_copy_asset (file_operation {FS_OPS[op]})"]
+    if op == "CreateDirectory":
+        attrs = {"operation": "create_directory", "dest_url": path_tpl(src), **({} if ow else {"fail_if_directory_exists": True})}
+        return [Part("", "ObjectStoreCopyAssetComponent", attrs, terminal=True)], ["runs on object_store_copy_asset (operation create_directory)"]
+    if op == "DeleteFile":
+        return ([Part("", "FsspecDeleteAssetComponent", {"path": path_tpl(src), "fail_if_missing": "{{ env.SSIS_DRY_RUN != '1' }}"}, terminal=True)],
+                ["runs on fsspec_delete_asset; a missing file fails the task, as in SSIS"])
+    if op == "DeleteDirectoryContent":
+        attrs = {"path": path_tpl(src), "recursive": True, "remove_empty_folders": True}
+        return ([Part("", "FsspecDeleteAssetComponent", attrs, terminal=True)],
+                ["runs on fsspec_delete_asset: every file in the folder and the subfolders that become empty. A subfolder that was empty before stays (SSIS removes it)"])
     if op not in ("CopyFile", "MoveFile"):
-        return None, f"{op} has no cloud_storage_copy_asset operation (copy, move, create / delete directory, delete directory contents)"
+        return None, f"{op} has no component that does all of it (object_store_copy_asset copies, moves and creates folders; fsspec_delete_asset deletes files)"
     dst = _literal_file_conn(proj, pkg, pr.get("TaskDestinationPath", ""))
     if dst is None:
         return None, "the destination is not a file connection without expressions"
     sink = path_tpl(dst, "/" + _basename(src.conn_str)) if _is_folder(dst) else path_tpl(dst)   # "/" joins on Linux and on Windows (UNC included); "\\" names a file "folder\\x" on Linux
-    attrs = {"source_path": path_tpl(src), "sink_path": sink, "copy_mode": "move" if op == "MoveFile" else "binary"}
-    notes = [f"runs on cloud_storage_copy_asset (copy_mode {attrs['copy_mode']}): a byte copy" + (", then the source is deleted" if op == "MoveFile" else "")]
-    if not ow:                                          # registry 0.10.235: if_exists fail checks the destination first; a move keeps its source
-        attrs["if_exists"] = "fail"
-        notes.append("OverwriteDestination false: if_exists fail (an existing destination fails the task and nothing is copied or deleted)")
+    attrs = {"source_url": path_tpl(src), "dest_url": sink}
+    notes = ["runs on object_store_copy_asset: a byte copy" + (", then the source is deleted (after_transfer delete)" if op == "MoveFile" else "")]
+    if op == "MoveFile":
+        attrs["after_transfer"] = "delete"
+    if not ow:                                          # checked before a byte is read; a move keeps its source
+        attrs["overwrite"] = False
+        notes.append("OverwriteDestination false: overwrite false (an existing destination fails the task and nothing is copied or deleted)")
     if _is_folder(dst):
         notes.append(f"into the folder {dst.name!r} under the source's stored file name {_basename(src.conn_str)!r}")
     if src.conn_str.startswith("\\\\") or dst.conn_str.startswith("\\\\"):
         notes.append("UNC path: read and written through the OS (the share must be reachable from the Dagster process)")
-    return [Part("", "CloudStorageCopyAssetComponent", attrs, terminal=True)], notes
+    return [Part("", "ObjectStoreCopyAssetComponent", attrs, terminal=True)], notes
 
 
 # ======================================================================= data flows

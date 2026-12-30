@@ -58,9 +58,9 @@ def _exec(url, *stmts):
 
 def test_registry_shapes_map_to_components(registry):
     cov = registry["manifest"]["coverage"]
-    assert cov == {"tasks": 15, "component": 14, "python": 1, "stub": 0, "disabled": 0}
+    assert cov == {"tasks": 15, "component": 15, "python": 0, "stub": 0, "disabled": 0}
     became = {r.path: r.became for res in registry["results"] for r in res.rows}
-    assert became["FileOps\\Remove Marker"].startswith("Python")          # DeleteFile: no cloud_storage_copy_asset operation
+    assert became["FileOps\\Remove Marker"] == "component fsspec_delete_asset"
     assert became["ShapeOrders\\Shape Orders"] == "component dataframe_from_sql + dataframe_transform_chain + dataframe_to_table"
     assert became["ShapeOrders\\Match Customers"] == "component lookup + dataframe_to_table"
     assert became["DimProductScd\\Load DimProduct"] == "component scd_type_2"
@@ -84,7 +84,7 @@ def _unc(path: Path) -> str | None:
     return unc if os.path.isdir(unc) else None
 
 
-def test_file_system_tasks_run_on_cloud_storage_copy_with_move_and_directory_operations(registry, tmp_path, monkeypatch):
+def test_file_system_tasks_run_on_components_with_move_and_directory_operations(registry, tmp_path, monkeypatch):
     landing, scratch, archive, drop = tmp_path / "landing", tmp_path / "scratch", tmp_path / "archive", tmp_path / "drop"
     for d in (scratch, archive, drop):
         d.mkdir()
@@ -106,18 +106,18 @@ def test_file_system_tasks_run_on_cloud_storage_copy_with_move_and_directory_ope
     r2 = _run(registry, "fileops__copy_orders")
     assert not r2.success and (landing / "orders.csv").read_bytes() == b"OrderNo,Customer\r\n1,a\r\n"
     (drop / "orders.csv").unlink()
-    assert _yaml(registry, "fileops", "fileops__copy_orders")["attributes"]["if_exists"] == "fail"
+    assert _yaml(registry, "fileops", "fileops__copy_orders")["attributes"]["overwrite"] is False
     assert (archive / "orders.csv").exists() and not (drop / "orders.csv").exists()      # MoveFile: copied, then the source deleted
     assert scratch.is_dir() and list(scratch.iterdir()) == []                            # DeleteDirectoryContent keeps the folder
     a = _yaml(registry, "fileops", "fileops__archive_orders")["attributes"]
-    assert a["copy_mode"] == "move" and a["sink_path"].endswith("~ '/orders.csv' }}")
+    assert a["after_transfer"] == "delete" and a["dest_url"].endswith("~ '/orders.csv' }}")
     if share is None:
         pytest.skip("\\\\localhost admin share not reachable: the move ran on the local path")
 
 
 def test_create_directory_fails_if_it_exists_when_overwrite_is_off(registry, tmp_path, monkeypatch):
     a = _yaml(registry, "fileops", "fileops__make_landing")["attributes"]
-    assert a["file_operation"] == "create_directory" and a["fail_if_directory_exists"] is True     # TaskOverwriteDestFile False in the fixture
+    assert a["operation"] == "create_directory" and a["fail_if_directory_exists"] is True     # TaskOverwriteDestFile False in the fixture
     (tmp_path / "landing").mkdir()
     monkeypatch.setenv("SSIS_FILE_LANDING_FOLDER", str(tmp_path / "landing"))
     monkeypatch.delenv("SSIS_DRY_RUN", raising=False)

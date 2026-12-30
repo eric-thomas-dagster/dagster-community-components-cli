@@ -1,6 +1,6 @@
 # SSIS to Dagster: what becomes what
 
-Each row says what the converter emits and what differs from SSIS. MIGRATION.md repeats the relevant rows per task. "Component" means a `dagster-community-components` class (pinned `>=0.10.235`); "runtime" means a function in the generated project's `runtime.py`.
+Each row says what the converter emits and what differs from SSIS. MIGRATION.md repeats the relevant rows per task. "Component" means a `dagster-community-components` class (pinned `>=0.10.328`); "runtime" means a function in the generated project's `runtime.py`.
 
 ## Inputs
 
@@ -51,9 +51,9 @@ A data flow can map to several components: a `dataframe_from_sql` source, a `dat
 
 | SSIS task | Becomes | Differences |
 |---|---|---|
-| Execute SQL, direct input, no result set or a single row / full result set, top level of a split package | **`sql_asset`** (`connection_string_env_var: SSIS_CONN_<CM>`, GO batches as `sql_statements`). `?` markers bound to variables no task writes become `named_parameters` + `parameters` | Batches run in one transaction committed at the end |
+| Execute SQL, direct input, no result set or a single row / full result set, top level of a split package | **`sql_asset`** (`connection_string_env_var: SSIS_CONN_<CM>`, GO batches as `sql_statements`). `?` markers bound to variables no task writes become `named_parameters` + `parameters` | Several GO batches: `commit_per_statement: true`, each batch is committed as it ends, as in SSIS |
 | | SingleRow / Full result set: `return_rows: single \| all` (registry 0.10.232) | The row (a dict) or rows (a list of dicts) are the asset's value; the result bindings set no variable, which the split rule allows only when no other task reads them |
-| Execute SQL, otherwise (variables, file connection, property expression, SingleRow / Full result set, parameters) | runtime `exec_sql` | XML results and output / return parameters are stubs. A full result set is a list of row dicts that a Foreach ADO enumerator reads |
+| Execute SQL, otherwise (variables, file connection, property expression, SingleRow / Full result set, parameters) | runtime `exec_sql` | Each GO batch is committed as it ends, on one connection, as in SSIS. XML results and output / return parameters are stubs. A full result set is a list of row dicts that a Foreach ADO enumerator reads |
 | Data Flow that copies one OLE DB / ADO.NET source (table or literal SQL) into one OLE DB / ADO.NET table, top level of a split package | **`sql_to_database_asset`** (`column_mapping`, `column_mapping_mode: mapped_only`, `if_exists: append`) | pandas append, not a bulk fast load |
 | | Fast load (AccessMode 3 / 4): **`destination_options`** (registry 0.10.232): `table_lock` from TABLOCK, `check_constraints: false` without CHECK_CONSTRAINTS, `keep_nulls`, `keep_identity`, `batch_size` from FastLoadMaxInsertCommitSize. `?` markers bound to variables no task writes: **`source_parameters`** (`:p0`..) | ROWS_PER_BATCH, KILOBYTES_PER_BATCH, ORDER, FIRE_TRIGGERS are reported, not applied. Parameters bound to variables a task writes keep the copy in Python |
 | Data Flow: Flat File Source (delimited, literal connection) into one OLE DB / ADO.NET table, top level of a split package | **`file_to_database_asset`** (`text_qualifier`, `code_page`, header / skip rows, `column_mapping` + `mapped_only`, `if_exists: append`) | Columns are read as text. RetainNulls true writes NULL for an empty field; false writes an empty string |
@@ -66,11 +66,12 @@ A data flow can map to several components: a `dataframe_from_sql` source, a `dat
 | Send Mail, literal fields, no attachments, top level of a split package | **`email_send_asset`** + **`smtp_resource`** (host from `SmtpServer`, port 25) | Priority High / Low is set (`priority`, registry 0.10.232) |
 | Send Mail, otherwise | runtime `send_mail` (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`) | The connection's Windows authentication is not reproduced |
 | Execute Process with exit code 0 as success, no standard input / output variables, top level of a split package | **`shell_command_asset`** (`interpreter: cmd`, `cwd`, `timeout_seconds`) | Windows only, as SSIS was |
-| Execute Process, otherwise | runtime `exec_process` | StandardInput / output variables are not wired |
+| Execute Process, otherwise | runtime `exec_process` | StandardInput / Output / Error variables are read and written. Output is decoded as UTF-8 |
 | Execute Package (project reference to a package in the project) | runtime `exec_package`: the child's `run_package_<child>` runs inline with the parameter assignments | Same process and run; no separate execution. A package-path or SQL Server reference is a stub |
 | Script Task (C# / VB) | **Stub**, kept as a step. The source is saved to `scripts/<package>__<task>.cs`; the docstring lists its read-only and read-write variables | Port by hand (`ctx.v`, `ctx.set`) |
 | Expression Task | `ctx.set(...)` | |
-| File System Task on literal file connections, top level of a split package: CopyFile / MoveFile, CreateDirectory, DeleteDirectory, DeleteDirectoryContent | **`cloud_storage_copy_asset`** (`copy_mode: binary \| move`, `if_exists: fail` when OverwriteDestination is false (0.10.235: checked before copying; a move keeps its source), `file_operation`, `fail_if_directory_exists` when CreateDirectory does not overwrite) | A folder destination gets the source's stored file name. UNC paths go through the OS (tested on `\\localhost\C$`). DeleteFile, rename, copy / move directory, SetAttributes and variable paths stay runtime |
+| File System Task on literal file connections, top level of a split package: CopyFile / MoveFile, CreateDirectory | **`object_store_copy_asset`** (`source_url`, `dest_url`; a move is `after_transfer: delete`; `overwrite: false` when OverwriteDestination is false, checked before a byte is read; `operation: create_directory` with `fail_if_directory_exists`) | A folder destination gets the source's stored file name. UNC paths go through the OS (tested on `\\localhost\C$`) |
+| The same, DeleteFile, DeleteDirectoryContent | **`fsspec_delete_asset`** (`fail_if_missing: true` for a file; `recursive` and `remove_empty_folders` for a folder's content) | A subfolder that was empty before the task stays; SSIS removes it. DeleteDirectory, rename, copy / move directory, SetAttributes and variable paths stay runtime |
 | File System Task (copy / move / rename / delete file, create / delete / copy / move directory, delete content) | runtime `file_system` | SetAttributes is a stub |
 | FTP Task with literal paths (no variables, no connection expressions), top level of a split package: Send / Receive / DeleteRemote | **`ftp_transfer_asset`** + **`ftp_resource`** (`password_env_var: SSIS_FTP_<CM>_PASSWORD`, passive mode from the connection), `overwrite`, ASCII as `transfer_mode: ascii` | OverwriteDestination false fails when a local file exists, as in SSIS |
 | FTP Task (send, receive, delete remote, make / remove directories) | runtime `ftp` over ftplib (`SSIS_FTP_<CM>_PASSWORD`) | Binary transfer; ASCII mode is not applied |
@@ -81,7 +82,7 @@ A data flow can map to several components: a `dataframe_from_sql` source, a `dat
 | SSIS component | Notes |
 |---|---|
 | OLE DB Source (table, table from variable, SQL, SQL from variable, `?` parameter mapping), ADO.NET Source | `WITH RESULT SETS` is sent as written |
-| Flat File Source | Delimited files with a text qualifier, code page, header and rows to skip. RetainNulls false turns empty values into the type's default. Fixed width and per-column delimiters other than the last are stubs |
+| Flat File Source | Delimited files with a text qualifier, code page, header and rows to skip. RetainNulls false turns empty values into the type's default. Fixed width and per-column delimiters other than the last are stubs. A row that ends early has its missing columns empty (SQL Server 2012 and later), unless the connection has AlwaysCheckForRowDelimiters off: then it fails |
 | Excel Source (sheet) | pandas / openpyxl; ACE type guessing is not reproduced |
 | Derived Column (new and replacing columns) | Translated expressions, row by row |
 | Conditional Split | Conditions in evaluation order with a default output; a NULL condition fails |
