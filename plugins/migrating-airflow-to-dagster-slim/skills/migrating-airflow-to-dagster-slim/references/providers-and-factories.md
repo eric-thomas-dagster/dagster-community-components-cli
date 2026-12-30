@@ -80,6 +80,7 @@ Two shapes:
 | `deltalake.write_deltalake` in a `@task` | `dataframe_to_delta_table` | asset component (`mode: error / ignore / append / overwrite / merge`, creates the table when missing) |
 | Delta delete, vacuum, optimize in a `@task` | `delta_table_maintenance` | maintenance component; an action, recorded as an observation on the table's asset |
 | `DayOfWeekSensor` | `cron_schedule` | a schedule on those weekdays |
+| `DbtCloudRunJobOperator` when the user is also leaving dbt Cloud | the dbt project run by dbt Core | see the `migrating-dbt-cloud-to-dagster-slim` skill: the job's steps, flags and schedule are in dbt Cloud, not in the DAG |
 | `DbtCloudRunJobOperator`, `FivetranOperator`, `AirbyteTriggerSyncOperator` | official `dagster-dbt` (Cloud), `dagster-fivetran`, `dagster-airbyte` | integration. dbt Cloud through the registry: `dbt_cloud_resource` with `disable_schedule_on_trigger: false` (its default; dagster-dbt's own resource defaults to `true` and switches the dbt Cloud job's schedule off on every trigger, which Airflow never did) |
 | `DbtCloudJobRunSensor` | `dbt_cloud_job_sensor` | sensor that launches a job when the dbt Cloud run completes |
 
@@ -113,7 +114,11 @@ All on `databricks_resource` (`databricks_sql_resource` for SQL). The job keeps 
 
 ## Cosmos and dbt
 
-`DbtDag` / `DbtTaskGroup` (any execution mode) become one `dagster_dbt.DbtProjectComponent`: every model, seed and snapshot an asset, every test an asset check.
+`DbtDag` / `DbtTaskGroup` (any execution mode) become one `dagster_dbt.DbtProjectComponent`: every model, seed and snapshot an asset, every test an asset check. The dbt project itself is copied unchanged.
+
+- **Asset keys.** A model with a `+schema` is `<schema>/<name>`, a versioned model uses its alias, any other is `<name>`. Read them from `dg list defs --json` before another DAG's assets depend on them.
+- **Several dbt projects.** Two projects with a model of the same name need the same `translation: {key: "{{ node.package_name }}/{{ node.alias }}"}` in each component. When one reads another with `ref('other_project', 'model')`, use the library's `enriched_dbt_project` with `upstream_projects` (needs `dbt-loom`; library 0.10.327+).
+- **Unit tests** run in the build but have no asset check.
 
 | Cosmos | Dagster | Difference to declare |
 |---|---|---|
