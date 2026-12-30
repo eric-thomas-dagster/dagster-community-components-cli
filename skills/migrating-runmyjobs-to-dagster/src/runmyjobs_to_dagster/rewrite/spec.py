@@ -223,7 +223,9 @@ def _call_spec(model: Model, f: _Flat, view: dict, chain: Chain) -> dict:
             "report_query": proc.report_query,
         })
     spec["expression_parameters"] = sorted(k for k, v in params.items() if isinstance(v, str) and v.strip().startswith(("=", "${")))
-    spec["tolerated_failure"] = _ignores_failure(Step(name=f.step, status_handlers=f.step_handlers))      # 'mark completed' on Error: the converter's rule
+    spec["tolerated_failure"] = _ignores_failure(Step(name=f.step, status_handlers=f.step_handlers), f.call)      # the converter's rule (step handlers, IgnoreStatus, StepWaitingOnJob)
+    spec["call_flags"] = {"ignore_status": f.call.ignore_status, "step_waits_for_it": f.call.step_waits, "start_time": f.call.start_time,
+                          "values_from_earlier_calls": dict(f.call.output_refs)}
     if f.kind == "redwoodscript" and proc is not None:
         subs = redwoodscript.submitted(proc.command)
         spec["redwoodscript"] = {"patterns": redwoodscript.detect(proc.command),

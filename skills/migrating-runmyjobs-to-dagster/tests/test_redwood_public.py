@@ -42,7 +42,7 @@ def _expr_model(value: str) -> Model:
     return m
 
 
-@pytest.mark.parametrize("value", ["=Loop.getString('value')", "=Time.now('yyyyMMdd')", "${today}"])
+@pytest.mark.parametrize("value", ["=Loop.getString('value')", "=Time.now('EEE')", "${today}"])
 def test_an_expression_parameter_is_flagged_and_not_passed_as_its_own_text(value):
     r = convert(_expr_model(value), output="components", chains="assets")
     row = next(i for i in r.items if i.kind == "process_definition")

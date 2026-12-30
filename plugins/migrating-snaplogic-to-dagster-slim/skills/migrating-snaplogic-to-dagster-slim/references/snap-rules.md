@@ -102,7 +102,7 @@ HTTP Client (`pagination.hasNext`, `pagination.nextUrl`, `pagination.maxPage`, `
 
 Beyond SKILL.md's catalog list (none of these change a run):
 
-- `code_version` on every asset of a pipeline: the first 12 hex characters of the SHA-256 of its `.slp`, so a re-export that changes the pipeline shows as a code change.
+- `code_version` on every asset of a pipeline: `v` plus the first 12 hex characters of the SHA-256 of its `.slp` (the letter matters: Dagster reads YAML text such as `78621705e122` as a number, and the asset does not load), so a re-export that changes the pipeline shows as a code change.
 - A table write fed directly by a Mapper (no pass-through, root `$`, every target a plain top-level field): `dagster/column_schema` with the Mapper's targets as columns (type `unknown`: the Mapper does not type them); when that Mapper reads a Select of a source table, `dagster/column_lineage` for each column copied from a field (`$x`).
 - `dagster/table_name` for table targets and sources, `dagster/uri` for locations with a scheme; neither for a location known only from an expression's template.
 - `kinds`: the systems the pipeline touches (not `snaplogic`, since nothing runs there any more); `group_name` may be the SnapLogic project from `path_id` instead of the pipeline when the team prefers; `migrated_from` metadata naming the `.slp`.

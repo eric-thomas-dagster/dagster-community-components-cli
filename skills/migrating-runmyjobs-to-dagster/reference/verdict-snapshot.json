@@ -183,8 +183,8 @@
   },
   "car_dm/schedule/JG": {
    "artifact": "1 schedule(s)",
-   "caveat": "",
-   "classification": "MECH"
+   "caveat": "degraded",
+   "classification": "JUDG"
   },
   "car_isu/chain/ISU_Core_Processing_Template": {
    "artifact": "job isu_core_processing_template",
@@ -452,9 +452,9 @@
    "classification": "JUDG"
   },
   "car_plan_to_produce/process_definition/Plan_to_Produce_Template/email warehouse (System_Sleep)": {
-   "artifact": "(none: no-op removed)",
-   "caveat": "",
-   "classification": "MECH"
+   "artifact": "plan_to_produce_template__email_warehouse",
+   "caveat": "degraded",
+   "classification": "JUDG"
   },
   "car_plan_to_produce/process_definition/Plan_to_Produce_Template/export erp data (SAP_AbapRun)": {
    "artifact": "plan_to_produce_template__forecast_review__export_erp_data_2",
@@ -462,14 +462,14 @@
    "classification": "JUDG"
   },
   "car_plan_to_produce/process_definition/Plan_to_Produce_Template/generate work orders (System_Sleep)": {
-   "artifact": "(none: no-op removed)",
-   "caveat": "",
-   "classification": "MECH"
+   "artifact": "plan_to_produce_template__generate_work_orders",
+   "caveat": "degraded",
+   "classification": "JUDG"
   },
   "car_plan_to_produce/process_definition/Plan_to_Produce_Template/labour cost calculation (System_Sleep)": {
-   "artifact": "(none: no-op removed)",
-   "caveat": "",
-   "classification": "MECH"
+   "artifact": "plan_to_produce_template__cost_estimation_budgeting__labour_cost_calculation",
+   "caveat": "degraded",
+   "classification": "JUDG"
   },
   "car_plan_to_produce/process_definition/Plan_to_Produce_Template/mail notification (System_Mail_Send)": {
    "artifact": "plan_to_produce_template__forecast_review__mail_notification",
@@ -477,9 +477,9 @@
    "classification": "JUDG"
   },
   "car_plan_to_produce/process_definition/Plan_to_Produce_Template/material cost calculation (System_Sleep)": {
-   "artifact": "(none: no-op removed)",
-   "caveat": "",
-   "classification": "MECH"
+   "artifact": "plan_to_produce_template__cost_estimation_budgeting__material_cost_calculation",
+   "caveat": "degraded",
+   "classification": "JUDG"
   },
   "car_plan_to_produce/process_definition/Plan_to_Produce_Template/optimize schedules (System_DoNothing)": {
    "artifact": "(none: no-op removed)",
@@ -497,9 +497,9 @@
    "classification": "MECH"
   },
   "car_plan_to_produce/process_definition/Plan_to_Produce_Template/progress tracking (System_Sleep)": {
-   "artifact": "(none: no-op removed)",
-   "caveat": "",
-   "classification": "MECH"
+   "artifact": "plan_to_produce_template__progress_tracking",
+   "caveat": "degraded",
+   "classification": "JUDG"
   },
   "car_plan_to_produce/process_definition/Plan_to_Produce_Template/quality control (System_DoNothing)": {
    "artifact": "(none: no-op removed)",

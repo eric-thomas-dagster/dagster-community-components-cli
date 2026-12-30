@@ -37,6 +37,7 @@ def _run_in_project(project, script, env=None):
     import subprocess
     pre = ("import warnings, sys; warnings.filterwarnings('ignore'); sys.path.insert(0, 'src')\n"
            "from pathlib import Path\nimport dagster as dg\n"
+           "import dagster.components.core.load_defs as _ld\n_ld.get_library_json_enriched_defs = lambda tree: dg.Definitions(component_tree=tree)\n"   # not the UI catalogue
            "pkg = next(p for p in Path('src').iterdir() if (p / 'defs').is_dir())\n"
            "defs = dg.load_from_defs_folder(path_within_project=pkg)\njob = defs.get_implicit_global_asset_job_def()\n")
     e = {k: v for k, v in os.environ.items() if k != "RMJ_DRY_RUN"}
@@ -186,15 +187,16 @@ def test_business_day_schedule_without_holidays_needs_review():
 
 # ---- 4. python output: registry components where generated Python would lose behaviour ------------------------------------------------------------------
 
-def test_python_output_without_those_constructs_is_unchanged_and_needs_no_registry(tmp_path):
+def test_python_output_uses_the_registry_only_for_the_schedule(tmp_path):
     m = Model()
     m.processes["P"] = ProcessDef(name="P", type="os", command="echo p")
     m.schedules.append(Schedule(name="daily", target="P", elements=[{"kind": "daily", "at": "02:00"}]))
     r = convert(m, output="python")
-    assert not any(k.endswith("defs.yaml") for k in r.files) and "dg.ScheduleDefinition(name='daily'" in r.code
-    assert set(r.files) == {"defs/unnamed/unnamed.py", "defs/unnamed/__init__.py"}                 # the application's own folder (no application: unnamed)
+    docs = [k for k in r.files if k.endswith("defs.yaml")]                                         # the application's own folder (no application: unnamed)
+    assert docs == ["defs/unnamed/components/defs.yaml"] and "CronScheduleComponent" in r.files[docs[0]] and "ScheduleDefinition" not in r.code
+    assert "ShellCommandAssetComponent" not in r.files[docs[0]]                                     # a schedule never overlaps its own run: only the component does that
     write_project(r, tmp_path / "out", "demo")
-    assert "dagster-community-components" not in (tmp_path / "out/pyproject.toml").read_text(encoding="utf-8")
+    assert "dagster-community-components" in (tmp_path / "out/pyproject.toml").read_text(encoding="utf-8")
 
 
 def test_python_output_project_loads_and_dry_runs_with_its_registry_components(tmp_path):

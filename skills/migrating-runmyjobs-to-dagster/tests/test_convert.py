@@ -182,10 +182,10 @@ def test_components_schedule_end_date_is_enforced_by_the_component():
     m = load_model(SAMPLE)
     m.schedules[0].end = "2027-01-31"
     yaml_text = "\n".join(convert(m, output="components").files.values())
-    assert 'end_date: "2027-01-31"' in yaml_text
+    assert 'end_date: "2027-01-31T00:00:00-' in yaml_text                 # with the frame's zone: the component reads a date without one as UTC
     py = convert(m)                                                       # python output: the same component, on the generated job, so the end date is enforced
     py_yaml = "\n".join(py.files.values())
-    assert 'end_date: "2027-01-31"' in py_yaml and "existing_job_name" in py_yaml and "asset_keys" not in py_yaml
+    assert 'end_date: "2027-01-31T00:00:00-' in py_yaml and "existing_job_name" in py_yaml and "asset_keys" not in py_yaml
     assert not any("not enforced" in n for i in py.items if i.kind == "schedule" for n in i.notes)
 
 
@@ -227,7 +227,7 @@ def test_datamodel_objects_extract_and_convert(tmp_path):
     from runmyjobs_to_dagster.loader import load_model
     m, w = load_car(Path(__file__).parent / "fixtures" / "car_dm")
     assert m.queues["Q1"].max_concurrency == 3
-    assert m.chains["NIGHTLY"].steps[0].status_handlers == [{"status": "Error", "action": "restart_step", "max": 2}]
+    assert m.chains["NIGHTLY"].steps[0].status_handlers == [{"status": "Error", "action": "restart_step", "max": 1}]      # a step's RestartCount includes the first run
     assert m.schedules[0].elements == [{"kind": "daily", "at": "02:30"}]
     assert any("unverified" in x for x in w)
     f = tmp_path / "m.yaml"
@@ -596,8 +596,8 @@ def test_sap_is_a_loud_stub_mail_is_a_real_step_and_sleep_is_a_real_wait():
     assert not any("System_Mail_Send" in i.source and i.caveat == "stub" for i in r.items)
     assert "run_mail(context" in py.code and "F&R Data Incomplete" in py.code                      # python output keeps the generated step
     waits = [d for v in r.files.values() for d in v.split("\n---\n") if d.startswith("type: dagster_community_components.WaitUntilAssetComponent")]
-    assert not waits                                                                                 # the export's System_Sleep calls sleep 0 ms: no-ops, removed
-    assert all(i.artifact == "(none: no-op removed)" for i in r.items if i.source.endswith("(System_Sleep)"))
+    assert waits and all('delay_seconds: 5' in d for d in waits)                                      # the export writes MilliSeconds 5000: real waits
+    assert not any(i.artifact == "(none: no-op removed)" for i in r.items if i.source.endswith("(System_Sleep)"))
 
 
 def test_run_mail_sends_html_over_smtp_and_fails_loudly_without_recipient_or_host(monkeypatch):
@@ -669,7 +669,7 @@ def test_status_handlers_from_a_real_export():
     h = lambda chain, step: next(s for s in model.chains[chain].steps if s.name == step).status_handlers
     assert h("IS_2_Meter_Template", "Load Files from External Readers") == [{"status": "Error", "action": "mark_completed"}]
     assert h("IS_3_DailyBilling_Template", "Mass Activity Update")[0] == {"status": "Error", "action": "raise_error", "message": "Mass Activity Update failed", "return_code": "10"}
-    assert h("IS_4_BankInclearing_Template", "FICA Clearing Locks") == [{"status": "Error", "action": "restart_step", "max": 1}]
+    assert h("IS_4_BankInclearing_Template", "FICA Clearing Locks") == [{"status": "Error", "action": "restart_step", "max": None}]      # no RestartCount in the export
     assert model.chains["IS_1A_Read_Bill_Template"].wait_events == [{"event": "Start_ISU_Processing", "clears": False, "auto_submit": "Never"}]   # the chain waits for an event before it starts
 
 
@@ -680,7 +680,7 @@ def test_status_handlers_are_applied_in_both_outputs():
     comp = convert(model, output="components", chains="assets")
     docs = "\n".join(comp.files[k] for k in comp.files if k.endswith("defs.yaml"))
     assert "continue_on_failure: true" in docs and "RunMyJobs marks this step completed on error" not in docs      # mark completed: 0.10.227 field, no bash wrapper
-    assert 'asset_name: "is_4_bankinclearing_template__fica_clearing_locks"' in docs and "retry_policy_max_retries: 1" in docs
+    assert 'asset_name: "is_4_bankinclearing_template__fica_clearing_locks"' in docs and "retry_policy_max_retries" not in docs      # no count in the export: none invented
     py = convert(model, output="python")
     assert "ignore_failure=True" in py.code
     rows = {i.artifact: i for i in py.items if i.kind == "process_definition"}
@@ -751,12 +751,13 @@ def _run_in_project(project, script, env=None):
     import os, subprocess, sys
     pre = ("import warnings, sys; warnings.filterwarnings('ignore'); sys.path.insert(0, 'src')\n"
            "from pathlib import Path\nimport dagster as dg\n"
+           "import dagster.components.core.load_defs as _ld\n_ld.get_library_json_enriched_defs = lambda tree: dg.Definitions(component_tree=tree)\n"   # not the UI catalogue
            "pkg = next(p for p in Path('src').iterdir() if (p / 'defs').is_dir())\n"
            "defs = dg.load_from_defs_folder(path_within_project=pkg)\njob = defs.get_implicit_global_asset_job_def()\n")
     e = {k: v for k, v in os.environ.items() if k != "RMJ_DRY_RUN"}
     e.update(env or {})
     r = subprocess.run([sys.executable, "-c", pre + script], cwd=project, capture_output=True, text=True, env=e, encoding="utf-8")
-    assert r.returncode == 0, r.stderr[-1500:]
+    assert r.returncode == 0, r.stderr[:3000] + r.stderr[-1500:]
     return "\n".join(ln for ln in r.stdout.splitlines() if ln.startswith("OUT "))
 
 
