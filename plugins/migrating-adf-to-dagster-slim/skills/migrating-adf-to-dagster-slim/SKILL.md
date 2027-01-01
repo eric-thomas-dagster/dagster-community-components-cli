@@ -161,7 +161,7 @@ End every spec with these two fixed lists, which the rewrite is checked against.
 - module style: `defs/<pipeline>/__init__.py` with `@dg.asset` functions, the job and the schedule; or
 - component style: registry-component YAML in `defs/<pipeline>/components/<name>/defs.yaml` and hand-written modules in `defs/<pipeline>/python/` (each folder with an `__init__.py`), with the header docstring in `defs/<pipeline>/__init__.py`. A folder that holds a `defs.yaml` does not load Python modules next to it: keep YAML and Python in separate folders.
 
-Define a job named after the pipeline over its assets (`dg.define_asset_job("<pipeline>", selection=...)`) and one schedule per schedule trigger, stopped by default (`default_status=dg.DefaultScheduleStatus.STOPPED`), so ADF and Dagster can run side by side.
+Define a job named after the pipeline over its assets and one schedule per schedule trigger, stopped by default, so ADF and Dagster can run side by side. In component style both are components: `asset_job` (`job_name`, the assets in `asset_keys`, or a selection such as `+key:"orders"` in `asset_selection` when its schema has that field, run tags in `tags`) and `cron_schedule` (`schedule_name`, `existing_job_name`, `cron_expression`, `execution_timezone`, `run_config`). Use Python (`dg.define_asset_job`, `dg.ScheduleDefinition`) in module style, or for a setting those components lack.
 
 A minimal shape for a scheduled pipeline that copies a table and then runs a stored procedure, **passing no value between them** (with a watermark or a passed row count, use pipeline mode instead):
 
