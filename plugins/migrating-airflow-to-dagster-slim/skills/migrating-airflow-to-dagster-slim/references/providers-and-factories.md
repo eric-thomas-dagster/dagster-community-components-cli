@@ -23,8 +23,8 @@ Two shapes:
 | `BashOperator`, `@task.bash` | `shell_command_asset` | asset component |
 | `BashOperator` running `dbt run/build/test/seed/snapshot/ls` | `dbt_command_resource` | resource; or `dagster_dbt.DbtProjectComponent` for a whole project |
 | `BashOperator` running `soda scan` | official `dagster-soda` | asset checks per SodaCL check (the registry's `soda_check` is deprecated: do not use it); or keep the command in `shell_command_asset` |
-| `DockerOperator`, `@task.docker` | `docker_container_asset` | asset component |
-| `KubernetesPodOperator` | `k8s_job_asset` | asset component |
+| `DockerOperator`, `@task.docker` | `docker_container_asset` | asset component; `template_vars: true` and `{ds}` for templated fields, `network_mode` and `mem_limit` in `container_kwargs`, `pool` |
+| `KubernetesPodOperator` | `k8s_job_asset` | asset component; `template_vars: true` and `{ds}` for templated arguments and env; `Secret(deploy_type="env", key=...)` is `env_from_secret_keys`; GPUs are `resource_limits`; `annotations`, `pool`; anything without a field goes in `pod_spec_config` or `container_config`. Set `image_pull_policy: IfNotPresent` when the source sets none and the image has a tag other than `latest`: Dagster's own default is `Always`. Plain Python with `execute_k8s_job` only when the installed version lacks a field you need |
 | `SQLExecuteQueryOperator`, `PostgresOperator`, `MySqlOperator`, other database SQL operators (not Snowflake) | `sql_url_resource` | resource: `execute`, one statement per call, URL from `<CONN>_URL` |
 | `SnowflakeOperator`, `SQLExecuteQueryOperator` on Snowflake | `sql_asset` with `resource_key` pointing at a `snowflake_resource` | asset component (`sql`, `parameters` in `%(name)s` style; `warehouse` / `database` / `schema` / `role` become `pre_sql` `USE ...` statements; `num_statements: 0` for multi-statement `sql`) |
 | `CopyFromExternalStageToSnowflakeOperator` | `snowflake_copy_into_asset` | asset component |
@@ -68,7 +68,7 @@ Two shapes:
 | `PubSubCreateTopicOperator`, `...PublishMessageOperator`, subscription operators | `pubsub_resource` | resource: `ensure_topic`, `publish`, `ensure_subscription` |
 | `TeradataOperator`, `BteqOperator` | `sql_url_resource` (plain SQL) or `teradata_resource` (BTEQ control flow) | resource |
 | `SQLColumnCheckOperator`, `SQLTableCheckOperator` | `enhanced_data_quality_checks` | asset check component (partial) |
-| `SQLCheckOperator` (first row all truthy) | `sql_check` | asset check component (`sql`, `resource_key`) |
+| `SQLCheckOperator` (first row all truthy) | `sql_check` | asset check component (`sql`, `resource_key`, `blocking: true` so a failed check stops the run as in Airflow). When the task guards no asset, keep it a step that raises |
 | `AnomaloRunCheckOperator`, `AnomaloPassFailOperator`, `AnomaloJobCompleteSensor` | `anomalo_check` | asset check component (`table_name`, `check_ids`, `must_pass`) |
 | `SimpleCircuitBreakerOperator` (Monte Carlo) | `monte_carlo_check` | asset check component, partial (`rule_uuid`) |
 | `GreatExpectationsOperator`, `GXValidateBatchOperator`, `GXValidateCheckpointOperator`, `GXValidateDataFrameOperator` | `great_expectations_check` | asset check component (partial) |
