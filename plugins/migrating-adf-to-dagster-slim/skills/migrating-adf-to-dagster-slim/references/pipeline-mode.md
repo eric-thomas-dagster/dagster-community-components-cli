@@ -19,7 +19,7 @@
 | Values passed (`activity('X').output`), variables, a watermark, ForEach, If, Switch, Until, a failure path | **Pipeline mode**: one component, one asset, plus an asset for each table or file a step names in `asset_key` |
 | A data flow | The same component's data steps (mapping.md, Mapping Data Flows), in the same `steps:` list when the pipeline has other activities |
 | Notebooks, web calls or other services among the activities | Pipeline mode with `call_resource` or `invoke_component` for them |
-| One activity that no step covers (`xpath`, time-zone conversion functions, a vendor SDK) | Pipeline mode with `call_python` for **that activity only** |
+| One activity that no step covers (a vendor SDK, `trigger().outputs`) | Pipeline mode with `call_python` for **that activity only** |
 
 The steps are not separate Dagster assets: a run can't be resumed from a failed step (ADF's "rerun from failed activity"). Declare it.
 
