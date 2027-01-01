@@ -34,17 +34,21 @@ Make each activity function return a dict with these keys, so the downstream rea
 
 ## Values to text: where Python differs
 
-ADF converts to text the same way in `string()`, `concat()`, `join()` and `@{...}` interpolation. Python's `str()` and f-strings differ in three places:
+ADF converts to text the same way in `string()`, `concat()`, `join()` and `@{...}` interpolation. Python's `str()` and f-strings differ in four places. Booleans are the trap: they are `True` / `False` in text, but lower case inside JSON.
 
 | Value | ADF text | Python `str()` |
 |---|---|---|
-| `true` / `false` | `true` / `false` | `True` / `False` |
+| `true` / `false` on its own | `True` / `False` (so `equals(string(true), 'true')` is false) | `True` / `False` |
+| `true` / `false` inside an array or object | `true` / `false` | `True` / `False` |
+| a whole float, `1.0` | `1` | `1.0` |
 | `null` | empty string | `None` |
 | array or object | compact JSON | Python repr (`{'a': 1}`) |
 
-So never interpolate a raw value into a URL, SQL text, file name or message: pass it through `adf_str` (helper below). This is the most common silent difference in hand rewrites (`.../flag=True`, `file_None.csv`).
+So never interpolate a raw value into a URL, SQL text, file name or message: pass it through `adf_str` (helper below). This is the most common silent difference in hand rewrites (`file_None.csv`, a Python repr in a message body). Keep the capital `True`: a URL, file name or SQL text built by the pipeline has it today. An expression that lowers it, `@toLower(string(...))`, says so itself.
 
-Other conversions: `bool('TRUE')` is true and any other text false; `int('7')` is 7; `json(text)` parses; `concat` of arrays concatenates the arrays; `union` of objects merges them (later wins) and of arrays keeps first occurrences in order; `first` / `last` of an empty array are null; `coalesce` returns the first non-null; `equals` compares values without type coercion (`equals(1, '1')` is false).
+Other conversions: `bool('TRUE')` is true, `bool('false')` false, and any other text (`'1'`, `'yes'`) is an error; `int('7')` is 7 and `int('5.5')` or `int(5.5)` is an error (Python's `int(5.5)` is 5); `json(text)` parses; `concat` always returns text: of arrays it joins their JSON (`[1][2]`), so merge arrays with `union`; `union` of objects merges them (later wins) and of arrays keeps first occurrences in order; `first` / `last` of an empty array are null; `coalesce` returns the first non-null; `equals` compares values without type coercion (`equals(1, '1')` is false) and minding case. `greater` / `less` on text ignore case (`greater('a', 'B')` is false).
+
+Arithmetic: `div` on integers cuts toward zero and `mod` takes the sign of the first number: `div(-7, 2)` is -3 and `mod(-7, 3)` is -1, where Python's `//` and `%` give -4 and 2. Use `int(a / b)` (or `abs` and the sign for large numbers) and `math.fmod`. `substring` past the end of the text is an error, where a Python slice is just shorter.
 
 ## More functions
 
@@ -76,7 +80,9 @@ Beyond those in control-flow.md: `pipeline().TriggerId` (no counterpart: empty t
 
 ## Dates
 
-ADF date functions take and return **text**, not timestamps. Inputs: ISO 8601 with or without a zone (no zone is UTC), or US forms (`03/15/2018 12:00:00`, `03/15/2018`). Output: the format argument, else `o` (`yyyy-MM-ddTHH:mm:ss.fffffffK`, seven fractional digits: `2024-01-31T00:00:00.0000000Z`). Code that compares or slices these strings depends on that shape, so keep it.
+ADF date functions take and return **text**, not timestamps. Inputs: ISO 8601 with or without a zone (no zone is UTC), or US forms (`03/15/2018 12:00:00`, `03/15/2018`). Output: the format argument, else `o` (`yyyy-MM-ddTHH:mm:ss.fffffffK`, seven fractional digits). `K` follows the input: `...Z` stays `Z`, text **without** a zone gets none (`addDays('2024-01-31', 1)` is `2024-02-01T00:00:00.0000000`), and another offset is converted to UTC first and written `+00:00`. A SQL Server `datetime2(7)` watermark has a seventh digit that a Python datetime drops: a watermark rounded down reads its last rows again. `adf_date` below keeps all of this.
+
+Time zones: `convertFromUtc(t, zone)` returns text without a zone and refuses a `t` that isn't marked UTC with a `Z`; `convertToUtc(t, zone)` wants a `t` without one and returns `Z`. Use `zoneinfo.ZoneInfo` after mapping the Windows name (mapping.md). Code that compares or slices these strings depends on that shape, so keep it.
 
 .NET format strings: custom tokens `yyyy` `yy` `MM` `M` `MMM` `MMMM` `dd` `d` `ddd` `dddd` `HH` `H` `hh` `h` `mm` `m` `ss` `s` `f`..`fffffff` `F`..`FFFFFFF` (trailing zeros dropped) `tt` `K` `z` `zz` `zzz`, quoted literals and `\x`; standard one-letter formats `d` `M/d/yyyy`, `D` `dddd, MMMM d, yyyy`, `g`, `G`, `t` `h:mm tt`, `T`, `m` `MMMM d`, `y` `MMMM yyyy`, `o` / `O`, `s` `yyyy-MM-ddTHH:mm:ss`, `u` `yyyy-MM-dd HH:mm:ssZ` (converted to UTC), `R` / `r` RFC 1123. English month and day names.
 
@@ -99,9 +105,9 @@ _US = ("%m/%d/%Y %H:%M:%S", "%m/%d/%Y %H:%M", "%m/%d/%Y", "%Y-%m-%d %H:%M:%S", "
 
 
 def adf_str(v) -> str:
-    """string(), concat() and @{...} interpolation."""
-    if isinstance(v, bool):
-        return "true" if v else "false"
+    """string(), concat(), join() and @{...} interpolation. A boolean is True / False, but lower case inside JSON."""
+    if isinstance(v, float) and v.is_integer() and abs(v) < 1e15:
+        return str(int(v))
     if v is None:
         return ""
     if isinstance(v, (dict, list)):
@@ -127,8 +133,11 @@ def parse_dt(s) -> datetime:
     return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
 
 
-def net_format(d: datetime, fmt: str = "o") -> str:
-    """formatDateTime and every date function's format argument (en-US)."""
+def net_format(d: datetime, fmt: str = "o", zone=None, tick: str = "0") -> str:
+    """.NET date formatting (en-US). `zone`: the text K writes; `tick`: the seventh fractional digit."""
+    if len(fmt) == 2 and fmt[0] == "%":                     # %d: the single custom token, not the standard format d
+        d = d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+        return net_format(d, "''" + fmt[1], zone, tick)
     if len(fmt) == 1 and fmt in _STD:
         fmt = _STD[fmt]
         if fmt.endswith("Z") and d.tzinfo is not None:
@@ -150,13 +159,15 @@ def net_format(d: datetime, fmt: str = "o") -> str:
             v = {"H": d.hour, "h": d.hour % 12 or 12, "m": d.minute, "s": d.second}[c]
             out.append(f"{v:02d}" if n == 2 else str(v))
         elif c in "fF":
-            digits = f"{d.microsecond:06d}0"[:n]
+            digits = f"{d.microsecond:06d}{tick}"[:n]
             out.append(digits if c == "f" else digits.rstrip("0"))
         elif c == "t":
             out.append(("AM" if d.hour < 12 else "PM")[:n])
         elif c in "Kz":
             off = d.utcoffset()
-            if c == "K" and off is None:
+            if c == "K" and zone is not None:
+                out.append(zone)
+            elif c == "K" and off is None:
                 out.append("")
             elif c == "K" and off == timedelta(0):
                 out.append("Z")
@@ -167,10 +178,24 @@ def net_format(d: datetime, fmt: str = "o") -> str:
         else:
             out.append(t)
     return "".join(out)
+
+
+def adf_date(t, fmt: str = "o", shift=None) -> str:
+    """Every ADF date function: read `t`, move it (`shift`: a timedelta, or a function of a datetime), write it as text."""
+    text = str(t).strip()
+    d = parse_dt(t).astimezone(timezone.utc)
+    if shift is not None:
+        d = shift(d) if callable(shift) else d + shift
+    seventh = re.search(r"\.\d{6}(\d)", text)
+    zone = "Z" if isinstance(t, datetime) or text.endswith("Z") else "+00:00" if re.search(r"\d[+-]\d\d:?\d\d$", text) and ":" in text else ""
+    keep = seventh and not (callable(shift) and d.microsecond == 0)      # startOf... clears it
+    return net_format(d, fmt, zone, seventh.group(1) if keep else "0")
 ```
 
-`formatDateTime(t, f)` is `net_format(parse_dt(t), f)`; `addDays(t, n, f)` is `net_format(parse_dt(t) + timedelta(days=n), f or "o")`; `utcnow(f)` is `net_format(datetime.now(timezone.utc), f or "o")` (prefer the tick or partition time, see control-flow.md).
+`formatDateTime(t, f)` is `adf_date(t, f)`; `addDays(t, n, f)` is `adf_date(t, f or "o", timedelta(days=n))`; `startOfDay(t)` is `adf_date(t, shift=lambda d: d.replace(hour=0, minute=0, second=0, microsecond=0))`; `utcnow(f)` is `net_format(datetime.now(timezone.utc), f or "o")` (prefer the tick or partition time, see control-flow.md).
 
 ## Documentation errata
+
+The rules on this page were compared with the expression engine in Microsoft's `data-factory-testing-framework` (a Python package that needs a .NET runtime). It is optional: a team that already tests its pipelines with it can use it to check a hard expression. Never make a migration depend on it.
 
 Microsoft's expression reference gets a few examples wrong; follow the stated rule, not the example: `dayOfWeek('2018-03-15T13:27:36Z')` is shown as 3, but Sunday is 0 and that day was a Thursday (4). In the data flow reference, `trim('!--!du!mbo!', '-!')` is shown as `dumbo`; the page's own rule gives `du!mbo`.
