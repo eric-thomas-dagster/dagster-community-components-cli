@@ -5,7 +5,7 @@ license: MIT
 compatibility: Best in Claude Code or another agent with a shell. Building and checking the Dagster project needs Python 3.10+, uv (uvx) and network access to PyPI; the SSIS project is only read as text. Needs no SQL Server or SSISDB access, environment variables, API keys or credentials, and sends no data anywhere.
 metadata:
   author: Eric Thomas
-  version: "1.3.1"
+  version: "1.3.2"
 ---
 
 # SSIS to Dagster: spec, then rewrite
@@ -136,6 +136,8 @@ End every spec with these two fixed lists, which the rewrite is checked against.
 ### 5. Rewrite (per package)
 
 **Granularity.** One asset per *data product*, not per task. A data product is a table or file the package writes and something else reads (a staging table, a dimension, an export). Tasks that only prepare one product (truncating the target, setting a variable, checking a file) become plain Python inside its asset, or the asset's first SQL statement. A data flow is usually one asset per destination.
+
+**Op names are unique in the whole project.** Two different ops with one name stop every job from loading (`Conflicting definitions found`), and packages reuse task names such as `Execute SQL Task` all the time. Name each hand-written op and nested `@dg.graph` `<package>__<task>`, give `python_callable_job` an `op_name` of that form, and keep the plain name as the step's label with an alias: `start_op.alias("start")()` in the `@dg.job` gives the step key `start`. An op that several jobs really share is defined once and imported. `task_graph_job` does this itself when the description of `steps` in its schema names `resources`; with an older library, prefix only the step ids that repeat.
 
 **Assets or a job of ops.** Use assets when the package persists something. When it persists nothing of its own (it only checks files, logs, sends mail, moves files whose consumers are outside Dagster, or calls other packages), write a job of ops instead: one `@dg.op` running the tasks, in a `@dg.job` named after the package, or the same function as a `python_callable_job` (`callable_path`, `job_name` after the package, `params` for the package parameters, overridable per run). Do not invent asset keys for side effects. Say which and why in the decision record.
 

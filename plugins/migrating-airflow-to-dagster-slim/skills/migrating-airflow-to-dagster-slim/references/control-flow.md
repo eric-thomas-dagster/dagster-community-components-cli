@@ -376,7 +376,7 @@ Record: `- templating / connections: preserved` or `not preserved: <why>`.
 ## XCom and TaskGroups
 
 - A value the next asset needs: return it and take it as an asset argument. A value only for observability: `context.add_output_metadata(...)`. Tasks folded into one asset use local variables. Keyed pulls or pulls from several tasks: return a dict keyed by those names. Keep large or sensitive values out of metadata.
-- TaskGroup in a job of ops: a nested `@dg.graph` named after the group, so step keys equal the Airflow task ids (`group1.task1`; nested groups nest graphs). Do not flatten ids to `group1__task1`. `task_graph_job` builds this from dotted step ids.
+- TaskGroup in a job of ops: a nested `@dg.graph` named after the group, so step keys equal the Airflow task ids (`group1.task1`; nested groups nest graphs). Do not flatten ids to `group1__task1`. `task_graph_job` builds this from dotted step ids. Hand-written, define the ops and graphs as `<dag>__<task>` and call them under an alias (`.alias("task1")`), because op and graph names are unique in the whole project.
 - TaskGroup in assets: tasks that persist distinct outputs become separate assets with `group_name` and `key_prefix` (`group.task` becomes key `group/task`; consumers name it with `dg.AssetIn(key=["group", "task"])`). A group used as a template becomes a factory function returning asset definitions.
 
 ## Virtualenv, external Python, containers
