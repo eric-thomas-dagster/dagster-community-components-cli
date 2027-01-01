@@ -94,6 +94,40 @@ Rules that hold for all of them:
 
 A `@task` that builds a hook (`SnowflakeHook(conn_id).get_conn()`, `S3Hook().load_file(...)`) keeps its body, with the hook replaced by the matching resource: `snowflake_resource`, `postgres_resource`, `mysql_resource`, `gcs_resource`, `bigquery_resource`, `databricks_resource`, `sftp_resource`, `duckdb_resource`, `slack_resource`, `dbt_cloud_resource` (keep `disable_schedule_on_trigger: false`), `openai_resource`, `kafka_resource`, `aws_s3_resource` (`S3Hook`), `gcs_object_resource` (`GCSHook` object calls), `http_resource` (`HttpHook`), `ssh_resource` (`SSHHook`). These give the client; the method calls stay in your code. What `context.resources` hands you can be the derived client, not the resource object (for example a live connection): test with a fake that returns the same kind of object. For `databricks_resource` and `aws_s3_resource` it is always the client, which lacks the resource's own methods (`run_now_and_wait`, `submit_run_and_wait`, `ensure_bucket`, ...). To call those, take the resource as a function parameter named after its `resource_key`: `def nightly(databricks_resource: dg.ResourceParam[object])`.
 
+## Database to database
+
+One `sql_to_database_asset` per transfer task replaces the operator and its hook code. It needs library 0.10.348+: check that the installed schema lists `template_vars`; without it, hand-write the copy and say why.
+
+```yaml
+type: dagster_community_components.SQLToDatabaseAssetComponent
+attributes:
+  asset_name: staging/orders
+  source_resource_key: shop_db          # one resource per conn_id, as usual
+  destination_resource_key: warehouse
+  source_query: |
+    SELECT order_id, customer_id, :audit_id AS audit_id, :ds AS partition_dtm
+    FROM orders WHERE created >= :ds AND created < :next_ds
+  source_parameters:
+    audit_id: {upstream: staging/audit_run, field: audit_id}   # ti.xcom_pull; also orders this asset after it
+    ds: "{ds}"
+    next_ds: "{next_ds}"
+  template_vars: true                   # single braces, filled in when the run starts
+  pre_copy_script: DELETE FROM staging.orders WHERE partition_dtm >= '{ds}' AND partition_dtm < '{next_ds}'
+  destination_schema: staging
+  destination_table: orders
+  if_exists: append
+  add_partition_key_column: false       # the table already exists, without a _partition_key column
+  partition_type: daily
+  partition_start: "2026-01-01"
+  pool: warehouse                       # the task's Airflow pool
+```
+
+- **Placeholders**: `%(name)s` in the query becomes `:name`, with its value under `source_parameters`. The SQL goes inline (or `source_query` stays a copy of the `.sql` file: name the file in the header).
+- **Columns go in by name, not position.** Airflow's `insert_rows` without `target_fields` is positional, so give every computed or renamed column the name it has in the destination table (read its DDL). When the DDL is not in the export, say so as an open point.
+- **`preoperator`** or a "clear this day first" delete is `pre_copy_script`. It is committed before the insert, in its own transaction: declare that if the operator did both in one.
+- **An upstream value** comes from an asset that returns it, such as a `sql_asset` with `return_rows: single`.
+- A transfer that changes rows in Python (not in SQL) stays a function: `python_callable_asset`.
+
 ## Databricks
 
 All on `databricks_resource` (`databricks_sql_resource` for SQL). The job keeps running in Databricks; only the orchestration moves. Take the resource as a function parameter: `context.resources.databricks_resource` is the plain client and has none of these calls.

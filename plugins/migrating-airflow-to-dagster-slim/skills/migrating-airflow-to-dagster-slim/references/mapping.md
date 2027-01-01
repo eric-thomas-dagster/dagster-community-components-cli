@@ -62,6 +62,7 @@ For provider operators, look first in [providers-and-factories.md](providers-and
 | `BashOperator(bash_command=fn)`, `@task.bash` | Call `fn` unchanged to build the command, render its Jinja at run time (`jinja2`, Airflow-like context), then run it | MECH | Keep the template as Jinja; `literal(...)` text is printed as written |
 | SQL operators (`SQLExecuteQueryOperator`, `PostgresOperator`, `SnowflakeOperator`, `BigQueryInsertJobOperator`, ...) | A resource (official `dagster-<vendor>` or a registry SQL resource) used inside the asset, or a SQL component (`sql_asset` with `resource_key`, e.g. a `snowflake_resource`) | MECH | Render templated SQL with the partition's date before running |
 | SQL check operators (`SQLCheckOperator`, `SQLValueCheckOperator`, `SQLThresholdCheckOperator`, ...) | A blocking asset check on the table it guards | MECH | |
+| Database-to-database transfers (`GenericTransfer`, custom `PostgresToPostgresOperator`, a hook's `get_records` + `insert_rows`) | `sql_to_database_asset` ([details](providers-and-factories.md#database-to-database)) | MECH | Hand-write only for a row-by-row transform in Python |
 | Transfer operators (`S3ToSnowflakeOperator`, `GCSToBigQueryOperator`, ...) | An asset using both resources, or an ingestion component | JUDG | Search the registry first |
 | HTTP (`SimpleHttpOperator`, `HttpOperator`) | `requests` with a resource for the base URL and auth | MECH | |
 | Email (`EmailOperator`), Slack | A resource call in an asset, or a run-status sensor when it is an alert | MECH | |
