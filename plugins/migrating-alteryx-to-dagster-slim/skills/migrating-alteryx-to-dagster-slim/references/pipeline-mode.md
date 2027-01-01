@@ -62,7 +62,7 @@ For `with_columns`, `filter` predicates and `op: sql`. `s`, `t` are text, `x`, `
 | `[User.X]`, an app question | `@{pipeline().parameters.X}`, declared under `parameters:` with the saved default. A question can also reach a tool through an Action that replaces one of its settings (reading-workflows.md): put the parameter where that setting goes. Its minimum and maximum are not enforced: use `op: if` and `op: fail`, or declare it |
 
 - `with_columns` evaluates all its expressions on the frame as it was: a formula that reads a column written above it goes in the next `with_columns`.
-- DuckDB's `regexp_*` is RE2: a pattern with lookahead or a back-reference needs `call_python` with `ax.regex_replace` or `ax.regex_match`.
+- DuckDB's `regexp_*` is RE2. Alteryx's `\u` and `\l` are `[A-Z]` and `[a-z]` there, and `[[:alpha:]]` works as written. A pattern with lookahead or a back-reference needs `call_python` with `ax.regex_replace` or `ax.regex_match`.
 - A function that is not here and not in [helpers.md](helpers.md) is a loud stub, never a guess.
 - Keep the Alteryx expression as a `#` comment beside its translation.
 - YAML: a value that is only `'text'` loses its quotes. Write `"'text'::VARCHAR"`. Double the backslashes inside double quotes. A backslash such as `\s` makes Python warn about an escape sequence when the YAML is loaded: `[[:space:]]`, `[.]` and `[0-9]` avoid it.
