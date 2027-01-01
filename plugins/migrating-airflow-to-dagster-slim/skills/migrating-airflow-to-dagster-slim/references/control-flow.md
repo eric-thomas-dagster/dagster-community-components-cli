@@ -137,7 +137,7 @@ Never yield nothing from an ordinary (required-output) asset: that is a failure.
 
 ## Trigger rules
 
-**In a job of bash / Python tasks, use `task_graph_job` first.** Its `trigger_rule` field implements `all_success`, `all_done`, `none_failed`, `none_failed_min_one_success` and `one_success`, and records each step's Airflow state in metadata under both the neutral `task/state` and `airflow/state` (both are emitted; the step id likewise as `task/id` and `airflow/task_id`). Hand-write the patterns below only when its fields cannot express the task. Under the default `all_success`, a hand-written join takes one input per upstream, never one fan-in list: a list input runs as soon as any upstream has produced, so a skipped upstream no longer stops it.
+**In a job of bash / Python tasks, or of pods, containers, SQL and waits (`component` steps), use `task_graph_job` first.** Its `trigger_rule` field implements `all_success`, `all_done`, `none_failed`, `none_failed_min_one_success` and `one_success`, and records each step's Airflow state in metadata under both the neutral `task/state` and `airflow/state` (both are emitted; the step id likewise as `task/id` and `airflow/task_id`). Hand-write the patterns below only when its fields cannot express the task. Under the default `all_success`, a hand-written join takes one input per upstream, never one fan-in list: a list input runs as soon as any upstream has produced, so a skipped upstream no longer stops it.
 
 | Rule | Folded into one asset | Separate assets |
 |---|---|---|
@@ -390,4 +390,5 @@ Dagster isolates dependencies per code location (own virtualenv or image) or thr
 ## LatestOnly and cross-DAG
 
 - `LatestOnlyOperator`: no equivalent skip. A schedule does not catch up missed ticks, but a launched backfill runs everything. Record `- latest only: not preserved: <why>` unless the DAG is never backfilled. Notifications it guarded move to a sensor.
-- `TriggerDagRunOperator`, `ExternalTaskSensor`, dataset-triggered DAGs: the other DAG's asset is a dependency (a `dg.AssetSpec` when another code location owns it) and the downstream asset has `AutomationCondition.eager()` (or `on_cron(...)`). With `conf`: a `run_status_sensor` on the triggering job's success yielding `RunRequest(run_config=...)`. `wait_for_completion=True` is not reproduced (separate run). Record under `cross-DAG triggers`.
+- `ExternalTaskSensor` in the middle of a DAG: `wait_until_asset` with `condition: asset_updated` or `job_succeeded` (see mapping.md), also as a `component` step of a `task_graph_job`.
+- `TriggerDagRunOperator`, `ExternalTaskSensor` at the start, dataset-triggered DAGs: the other DAG's asset is a dependency (a `dg.AssetSpec` when another code location owns it) and the downstream asset has `AutomationCondition.eager()` (or `on_cron(...)`). With `conf`: a `run_status_sensor` on the triggering job's success yielding `RunRequest(run_config=...)`. `wait_for_completion=True` is not reproduced (separate run). Record under `cross-DAG triggers`.
