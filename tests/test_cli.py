@@ -1259,3 +1259,14 @@ def test_yaml_lines_round_trip():
         "k": [[1, 2], []], "l": "", "m": "0 7 * * *", "n": "123", "o": "üñí",
     }
     assert yaml.safe_load("\n".join(_yaml_lines(data))) == data
+
+
+def test_search_leaves_out_replaced_components():
+    """A replaced component isn't suggested any more, but its exact id still finds it (for existing projects)."""
+    old = {"id": "s3_copy_object_asset", "name": "S3 Copy", "description": "copy s3 files", "category": "infrastructure",
+           "deprecated": True, "superseded_by": "object_store_copy_asset"}
+    new = {"id": "object_store_copy_asset", "name": "Copy Files", "description": "copy s3 files", "category": "infrastructure"}
+    r = _registry_with({"components": [old, new]})
+    assert [m["id"] for m in r.search("copy s3")] == ["object_store_copy_asset"]
+    assert [m["id"] for m in r.search("")] == ["object_store_copy_asset"]
+    assert [m["id"] for m in r.search("s3_copy_object_asset")] == ["s3_copy_object_asset"]

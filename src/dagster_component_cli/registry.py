@@ -215,7 +215,10 @@ class Registry:
           With `with_scores=True`, a list of `(entry, score, matched_fields)`
           tuples — used by the CLI's `--json` output.
 
-        Empty query returns every component that passes `category` / `produces`
+        A component the library has replaced (`deprecated`) is left out, unless
+        `query` is its exact id.
+
+        Empty query returns every current component that passes `category` / `produces`
         filters (unranked — original manifest order preserved), matching the
         legacy behavior of `search("")` for browsing.
         """
@@ -224,6 +227,8 @@ class Registry:
         # Filter phase.
         filtered = []
         for c in self.components:
+            if c.get("deprecated") and str(c.get("id", "")).lower() != query.strip().lower():
+                continue  # replaced by another component: only found by its exact id
             if category and c.get("category") != category:
                 continue
             if produces and produces not in (c.get("produces") or []):
