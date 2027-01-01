@@ -5,7 +5,7 @@ license: MIT
 compatibility: Best in Claude Code or another agent with a shell. Building and checking the Dagster project needs Python 3.10+, uv (uvx) and network access to PyPI; the Control-M export is only read as text. Needs no environment variables, API keys or credentials, and sends no data anywhere.
 metadata:
   author: Eric Thomas
-  version: "1.2.0"
+  version: "1.2.1"
 ---
 
 # Control-M to Dagster: spec, then rewrite
@@ -104,6 +104,8 @@ End every spec with these two fixed lists.
 ### 5. Rewrite (per folder)
 
 **Granularity.** One asset per job: a Control-M job is a job outcome operators watch, so it keeps its own success or failure. Name it `<folder_id>__<job>` in lower snake case (a sub-folder's jobs keep the top folder's prefix; when two jobs of the folder share a name, all of them take the whole path: `<folder_id>_<subfolder>__<job>`), `group_name: <folder_id>` (sub-folder: `<folder_id>__<subfolder>`). Dummy jobs become no asset: the jobs after a Dummy depend on the jobs before it.
+
+**Op names are unique in the whole project.** Two different ops with one name stop every job from loading (`Conflicting definitions found`), and folders reuse job names such as `START` or `CLEANUP`. Name each hand-written op and nested `@dg.graph` `<folder>__<job>`, give `python_callable_job` an `op_name` of that form, and keep the plain name as the step's label with an alias: `start_op.alias("start")()` in the `@dg.job` gives the step key `start`. An op that several jobs really share is defined once and imported. `task_graph_job` does this itself when the description of `steps` in its schema names `resources`; with an older library, prefix only the step ids that repeat.
 
 **Asset or op.** Control-M jobs are side effects, and an asset per job is the default because Dagster tracks their outcome and lineage. Use a job of ops only when the user prefers no assets for pure housekeeping (purges, restarts): `shell_command_job` for one command, `task_graph_job` for a folder (one step per job, `depends_on` from the order, `trigger_rule: one_success` keeps an in-folder OR, `all_done` an any-end condition, `retries`, and `partition_type: daily` for ODATE); record `asset or op: op: <why>`.
 

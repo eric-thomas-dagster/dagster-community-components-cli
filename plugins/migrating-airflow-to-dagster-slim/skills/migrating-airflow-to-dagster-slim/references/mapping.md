@@ -140,7 +140,7 @@ These have no Dagster counterpart; rewrite the code that uses them.
 | `AirflowFailException`, `AirflowSensorTimeout` | `raise dg.Failure(..., allow_retries=False)` (no retry, as Airflow) | MECH |
 | `AirflowTaskTimeout`, any other exception | An ordinary exception: retried by the `RetryPolicy`, as Airflow retries it | MECH |
 | `AirflowRescheduleException` | No counterpart (Dagster has no retry that does not count): a sensor, or a poll loop | JUDG |
-| `BaseHook.get_connection(id)`, `Connection.get(id)` in a callable | Keep the callable, read the connection from `AIRFLOW_CONN_<ID>` (Airflow's URI or JSON form) with a small helper, failing loudly when unset; the native form is a resource with `EnvVar` fields | MECH |
+| `BaseHook.get_connection(id)`, `Connection.get(id)` in a callable | Keep the callable, read the connection from `AIRFLOW_CONN_<ID>` (Airflow's URI or JSON form) with a small helper, failing loudly when unset; the native form is a resource with `EnvVar` fields, handed to the callable with `resources: {argument: resource_key}` where the component's schema has it | MECH |
 | `DagRun`, `TaskInstance`, `XCom.get_many`, `@provide_session` with `session.query(...)` | `context.instance` (`get_runs`, `get_latest_materialization_event`), upstream asset values; a Variable or Connection query becomes an environment read | REDESIGN |
 | `ObjectStoragePath("s3://...")` | `pathlib.Path` for local, `universal_pathlib.UPath` or a resource for object stores | MECH |
 | `Asset` / `Dataset` objects, `outlet_events[...].extra` | Asset keys; extra becomes materialization metadata | MECH |

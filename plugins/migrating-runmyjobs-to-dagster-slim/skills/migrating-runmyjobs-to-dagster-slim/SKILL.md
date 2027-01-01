@@ -5,7 +5,7 @@ license: MIT
 compatibility: Best in Claude Code or another agent with a shell. Building and checking the Dagster project needs Python 3.10+, uv (uvx) and network access to PyPI; the RunMyJobs export is only read as text. Needs no environment variables, API keys or credentials, and sends no data anywhere.
 metadata:
   author: Eric Thomas
-  version: "1.1.0"
+  version: "1.1.1"
 ---
 
 # RunMyJobs to Dagster: spec, then rewrite
@@ -108,6 +108,8 @@ End every spec with these two fixed lists.
 ### 5. Rewrite (per unit)
 
 **Granularity.** One asset per call that does work: a RunMyJobs call is a job outcome operators watch, so it keeps its own success or failure. Name it `<unit_id>__<call_name>` in lower snake case, `group_name: <unit_id>`. `System_DoNothing` calls become no asset: rewire their upstreams to their downstreams. A linear chain whose calls share one queue and one window may become one `task_chain_asset` (its `steps` run in order, the first failure stops the chain), at the cost of per-call restart; record that.
+
+**Op names are unique in the whole project.** Two different ops with one name stop every job from loading (`Conflicting definitions found`), and chains reuse call names such as `start` or `cleanup`. Name each hand-written op and nested `@dg.graph` `<chain>__<call>`, give `python_callable_job` an `op_name` of that form, and keep the plain name as the step's label with an alias: `start_op.alias("start")()` in the `@dg.job` gives the step key `start`. An op that several jobs really share is defined once and imported. `task_graph_job` does this itself when the description of `steps` in its schema names `resources`; with an older library, prefix only the step ids that repeat.
 
 **Asset or op.** RunMyJobs calls are side effects (scripts, SQL, SAP jobs), and an asset per call is the default because Dagster tracks their outcome and lineage. Use a job of ops instead only when the unit is housekeeping nobody consumes (purges, restarts) and the user prefers no assets: `shell_command_job` for one command, `task_graph_job` for a chain of steps (`depends_on`, `cron_schedule`, partitions); record `asset or op: op: <why>`.
 

@@ -5,7 +5,7 @@ license: MIT
 compatibility: Best in Claude Code or another agent with a shell. Building and checking the Dagster project needs Python 3.10+, uv (uvx) and network access to PyPI; the factory export is only read as text. Needs no Azure access, environment variables, API keys or credentials, and sends no data anywhere.
 metadata:
   author: Eric Thomas
-  version: "1.4.0"
+  version: "1.4.1"
 ---
 
 # Azure Data Factory to Dagster: spec, then rewrite
@@ -137,6 +137,8 @@ End every spec with these two fixed lists, which the rewrite is checked against.
 **Granularity.** One asset per *data product*, not per activity. A data product is an activity whose output is persisted (a table, a file, a refreshed model, a notebook's written output) or read by more than the next activity. Activities that only prepare one product (SetVariable, a Lookup feeding the next step, a GetMetadata check, a Wait) become steps of the component that makes it.
 
 **Pick the shape in this order.** (1) Only `Succeeded` edges and no value passed: one component per data product. (2) Passed values, variables, control flow or a failure path: `pandas_pipeline` / `polars_pipeline` in **pipeline mode** ([references/pipeline-mode.md](references/pipeline-mode.md)), which runs ADF's steps, statuses and expressions from YAML; tables and files it writes are assets through `asset_key`. (3) An activity neither covers: `call_python` for that activity. (4) A whole asset in Python only when pipeline mode can't hold the pipeline, with `fallback to plain Python: <why>`. When each item of a ForEach is its own data product, a fan-out or dynamic partitions may fit better.
+
+**Op names are unique in the whole project.** Two different ops with one name stop every job from loading (`Conflicting definitions found`), and pipelines reuse activity names such as `Copy data1` or `Lookup1` all the time. Name each hand-written op and nested `@dg.graph` `<pipeline>__<activity>`, give `python_callable_job` an `op_name` of that form, and keep the plain name as the step's label with an alias: `start_op.alias("start")()` in the `@dg.job` gives the step key `start`. An op that several jobs really share is defined once and imported. `task_graph_job` does this itself when the description of `steps` in its schema names `resources`; with an older library, prefix only the step ids that repeat.
 
 **Assets or a job of ops.** Use assets when the pipeline persists something (a table, a file, a refreshed model). When it persists nothing of its own (it only calls services, moves variables, sends alerts, or runs another system's job whose outputs that system owns), write a job of ops instead (or pipeline mode, when one asset recording the run is acceptable to the owner): one `@dg.op` running the activities, in a `@dg.job` named after the pipeline. Do not invent asset keys for side effects. `task_graph_job` (steps with `depends_on`, `retries`, plus `cron_schedule` and `partition_*`) or `python_callable_job` can hold that job in YAML, but their `trigger_rule`s are Airflow's: use them only when every edge is `Succeeded` (`all_success`); with `Failed`, `Skipped` or `Completed` edges, run the activities through the activity runner inside one step. A pipeline whose only persisted output comes from another system (a Synapse notebook, an SSIS package) can use that system's component, which defines assets for it. Say which and why in the decision record.
 
