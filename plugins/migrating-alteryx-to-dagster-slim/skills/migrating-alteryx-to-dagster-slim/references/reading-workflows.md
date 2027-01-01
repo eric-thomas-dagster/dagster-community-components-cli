@@ -92,7 +92,7 @@ Element paths are relative to `Properties/Configuration`.
 | `TextInput` | `Fields/Field@name,type,size`, rows in `Data/r/c` (an empty `<c />` is Null) |
 | `DbFileInput` (Input Data) | `File` (text; `@FileFormat`, `@RecordLimit`, `@SearchSubDirs`, `@OutputFileName`: `No`, `FileName` (the name only) or `FullPath` / `Yes` (the whole path), added as a field named `FileName`; *values not confirmed: compare with the saved field list*), `FormatSpecificOptions` (`Delimeter` [sic], `HeaderRow`, `FieldLen`, `CodePage`, ...); saved schema in MetaInfo |
 | `DbFileOutput` (Output Data) | `File`, `FormatSpecificOptions/OutputOption` (database: Create, Append, Overwrite, Update, ...), `MultiFile`, `MultiFileField`, `MultiFileType`, `KeepField`, `Disable` (True: the tool writes nothing) |
-| `AlteryxSelect` / `Select` | `SelectFields/SelectField@field,selected,rename,type,size` (`*Unknown` is the row for new fields), `OrderChanged` |
+| `AlteryxSelect` / `Select` | `SelectFields/SelectField@field,selected,rename,type,size` (`*Unknown` is the row for new fields), `OrderChanged`. With `OrderChanged` `False` the list can hold only the fields somebody changed, and the columns keep the order they came in: a renamed field stays in its place (*inferred from saved files*) |
 | `Filter` | `Mode` (`Simple` or `Custom`); Custom: `Expression`; Simple: `Simple/Field`, `Simple/Operator`, `Simple/Operands/Operand` |
 | `Formula` | `FormulaFields/FormulaField@field,type,size,scale,expression,enabled` |
 | `MultiRowFormula` | `UpdateField@value`, `UpdateField_Name`, `CreateField_Name`, `CreateField_Type`, `CreateField_Size`, `OtherRows`, `Expression`, `GroupByFields/Field` |

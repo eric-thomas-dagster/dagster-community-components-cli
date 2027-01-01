@@ -7,6 +7,7 @@
 - [When to use it](#when-to-use-it)
 - [Expressions as SQL](#expressions-as-sql)
 - [Tool to step](#tool-to-step)
+- [Dictionary order](#dictionary-order)
 - [Iterative macro as a loop](#iterative-macro-as-a-loop)
 - [Every tool visible](#every-tool-visible)
 - [Rules](#rules)
@@ -18,7 +19,7 @@
 | The workflow | Use |
 |---|---|
 | In/Out, Preparation, Join, Parse, Transform tools, macros made of them | **One pipeline component**: one asset for the main result, plus one asset for each file and table written (`asset_key`) |
-| One tool in it that no step covers (a Python tool, a function not in the table below, dictionary order of text with punctuation or digits) | The same component with `call_python` for **that tool only** ([helpers.md](helpers.md) has the functions to call) |
+| One tool in it that no step covers (a Python tool, a function not in the table below, a pattern with lookahead) | The same component with `call_python` for **that tool only** ([helpers.md](helpers.md) has the functions to call) |
 | Read a file or table and write it, no transform | One reader and one writer component ([mapping.md](mapping.md#in-and-out)) |
 | An intermediate result that another workflow reads or a team tracks | Its own asset: a second pipeline component, read with `source: {kind: upstream, upstream_asset_key: <key>}` |
 | Predictive, spatial, reporting, a tool with a matching component of its own (Tile, Download, MongoDB) | That component ([mapping.md](mapping.md)) as its own asset, with pipeline components before and after it |
@@ -61,7 +62,7 @@ For `with_columns`, `filter` predicates and `op: sql`. `s`, `t` are text, `x`, `
 | `[User.X]`, an app question | `@{pipeline().parameters.X}`, declared under `parameters:` with the saved default. A question can also reach a tool through an Action that replaces one of its settings (reading-workflows.md): put the parameter where that setting goes. Its minimum and maximum are not enforced: use `op: if` and `op: fail`, or declare it |
 
 - `with_columns` evaluates all its expressions on the frame as it was: a formula that reads a column written above it goes in the next `with_columns`.
-- DuckDB's `regexp_*` is RE2: a pattern with lookahead or a back-reference needs `call_python` with `ax.regex_replace` or `ax.regex_match`.
+- DuckDB's `regexp_*` is RE2. Alteryx's `\u` and `\l` are `[A-Z]` and `[a-z]` there, and `[[:alpha:]]` works as written. A pattern with lookahead or a back-reference needs `call_python` with `ax.regex_replace` or `ax.regex_match`.
 - A function that is not here and not in [helpers.md](helpers.md) is a loud stub, never a guess.
 - Keep the Alteryx expression as a `#` comment beside its translation.
 - YAML: a value that is only `'text'` loses its quotes. Write `"'text'::VARCHAR"`. Double the backslashes inside double quotes. A backslash such as `\s` makes Python warn about an escape sequence when the YAML is loaded: `[[:space:]]`, `[.]` and `[0-9]` avoid it.
@@ -75,13 +76,13 @@ A data step is `{id, source, operations}`; `source: {kind: ref, ref: <id>}` star
 | Input Data, CSV | `source: {kind: file, path, format: csv, delimiter, read_as_text: true}`: every field is text, as in Alteryx, and `""` stays `""`. A wildcard path (`count_*.csv`) reads all matching files, matched by name (*Alteryx may skip a file whose fields differ: check*). Field Length cuts every value: when longer ones can occur, `op: sql` with `SELECT left(COLUMNS(*), 254) FROM self` (leave out the file name column, which has its own size). `@OutputFileName` other than `No`: `file_name_field: FileName`, with `file_name_format: name` or `full_path` |
 | Input Data, database | `source: {kind: sql, resource_key, query}`, the query as written |
 | Text Input | `source: {kind: inline, rows: [{Sku: "0071", Price: 0.25}]}`: quote text with leading zeros; an empty cell is `null`. More than about 20 rows: `{kind: inline, format: csv, read_as_text: true, null_value: "", text: \|` and the rows as CSV below it `}` (write that text with a script from the XML, not by hand), then a `CAST` for the numbers. A list with one column that has empty cells still needs `rows:`, because blank lines are skipped |
-| Select | `rename`, then `with_columns` with a `CAST` for each type change, then `select` (or `drop`) in the grid's order |
+| Select | `rename`, then `with_columns` with a `CAST` for each type change, then `select` in the grid's order when `OrderChanged` is `True`, else only a `drop` of the fields that are off |
 | Filter | T: `filter` with the condition. F: a second step with `NOT (condition)`; every translation above gives TRUE or FALSE, never Null, so the two add up. Wrap anything else in `COALESCE(..., FALSE)` |
 | Formula | `with_columns`; one per level when formulas read each other |
-| Join | J (sorted by the keys on the original engine: add a `sort`): `op: join`, `how: inner`, `on_columns` (or `left_on` + `right_on`). L: the left step again with `how: anti`. R: the right step with `how: anti`. When both sides share a field that is not a key, `op: sql` with the columns listed (`r.Name AS Right_Name`). Keys that can be Null: `op: sql` with `IS NOT DISTINCT FROM` |
+| Join | J (sorted by the keys on the original engine, text in [dictionary order](#dictionary-order): add the sort): `op: join`, `how: inner`, `on_columns` (or `left_on` + `right_on`). L: the left step again with `how: anti`. R: the right step with `how: anti`. When both sides share a field that is not a key, `op: sql` with the columns listed (`r.Name AS Right_Name`). Keys that can be Null: `op: sql` with `IS NOT DISTINCT FROM` |
 | Union | `op: union`, `other: {ref: <id>}`, `mode: by_name` or `by_position` |
 | Append Fields, Find Replace | `op: join`, `how: cross`; for Find Replace of an entire field, or Append, `op: sql` with a join on the find rule. Several finds inside one text: `call_python`, one pass ([tool-recipes.md](tool-recipes.md#join-family-and-union)) |
-| Sort | `op: sort`, `by`, `descending`, `nulls_last: false`. It orders text by code point. Alteryx's dictionary order differs only for mixed case, punctuation and digits inside text: `call_python` with `ax.dict_key` when that reaches an output |
+| Sort | `op: sort`, `by`, `descending`, `nulls_last: false`. Good for numbers, real dates, and with `SortInfo@locale="0"`. Text with any other locale is in **dictionary order**, where digits count as numbers: dates kept as text (`2/9/2022` comes before `2/10/2022`), codes (`A2` before `A10`) and mixed case all differ from `op: sort`. Use [the sort key below](#dictionary-order). A Sort usually feeds something that reads the order (Multi-Row, First/Last, Concatenate, Sample, Running Total), so the wrong order gives wrong rows and not only another order |
 | Unique | `surrogate_key` `_row`, then `window` `row_number` with `group_by` the fields and `order_by: [_row]`: 1 is U, the rest D. The original engine puts both out in the order of the unique fields: add a `sort` when a later tool or an output depends on it |
 | Record ID | `op: surrogate_key`, `column: RecordID` (from 1) |
 | Generate Rows | A counter with step 1: `op: sql` with `unnest(generate_series(<start>, <last>)) AS f`, where `<last>` is the last value for which the condition is true (`f < n` ends at `n - 1`); no row when the start already fails. Step 0.25 up to 9.5: `unnest(generate_series(0, 38)) * 0.25`. Days: `strftime(unnest(generate_series(s::DATE, e::DATE, INTERVAL 1 DAY)), '%Y-%m-%d')`. Any other loop: `call_python` with a small function that follows the rule in [tool-recipes.md](tool-recipes.md#row-and-field-tools) |
@@ -93,7 +94,7 @@ A data step is `{id, source, operations}`; `source: {kind: ref, ref: <id>}` star
 | Summarize | `op: sql` with `GROUP BY`: Null stays a group, a Sum of only Nulls is Null. Count is `COUNT(*)`, Count Distinct is `COUNT(DISTINCT f) + CASE WHEN COUNT(*) > COUNT(f) THEN 1 ELSE 0 END` (Null counts as a value; Count Distinct Non Null is `COUNT(DISTINCT f)`), Concatenate is `string_agg(f, ',' ORDER BY _row)`, First and Last are `first(f ORDER BY _row)` and `last(f ORDER BY _row)` (Null included, as in Alteryx). With no Group By add `HAVING COUNT(*) > 0`: Alteryx gives no row for no input |
 | Multi-Row Formula | A window over the input order. `[X] - [Row-1:X]`: `X - lag(X, 1, 0) OVER (PARTITION BY <group> ORDER BY _row)`; the third argument is what a missing row gives (0, `''` or `NULL`). A formula that adds to its own result (`[Row-1:Bal] + [X]`): `list_reduce(list(X) OVER (PARTITION BY <group> ORDER BY _row ROWS UNBOUNDED PRECEDING), lambda a, c: a + c)`. It adds row by row, and a Null makes every later value Null, both as in Alteryx. **Not `SUM(X) OVER`**: it adds in another order, so a balance that should be 0 can come out as `-0.00000000001` and change a `< 0` test. Groups of more than about 10,000 rows: `python_expressions: {Bal: "df.groupby('<group>', dropna=False)['X'].transform(lambda s: s.to_numpy().cumsum())"}` (Python built-ins are not available there). A fill-down (`IF IsEmpty([X]) THEN [Row-1:X] ELSE [X] ENDIF`): `COALESCE(last_value(NULLIF(X, '') IGNORE NULLS) OVER (ORDER BY _row ROWS UNBOUNDED PRECEDING), '')`; for `IsNull`, without the `NULLIF` and the `COALESCE`. A group counter (`IF <new group> THEN [Row-1:G] + 1 ELSE [Row-1:G] ENDIF`): `(sum(CASE WHEN <new group> THEN 1 ELSE 0 END) OVER (ORDER BY _row ROWS UNBOUNDED PRECEDING))::BIGINT`. Any other formula that reads its own previous result: `call_python` with `multi_row` |
 | Running Total | The same `list_reduce`, with `COALESCE(X, 0)`. The new field is `RunTot_X`; a second Running Total of the same field further on gives `RunTot_X_2` |
-| Cross Tab | `with_columns` to clean the header, `regexp_replace(COALESCE(h, 'Null'), '[^A-Za-z0-9_]', '_', 'g')`, then `op: sql`: `PIVOT self ON h USING SUM(v) GROUP BY k ORDER BY k`. The new columns come in code-point order; Alteryx uses dictionary order (`apr` before `Mar`, `a9` before `a10`): list them in a `select` when that matters and the headers are fixed (a `select` silently drops a new one). Headers that differ only by case are one column: `lower()` them if the data has both |
+| Cross Tab | `with_columns` to clean the header, `regexp_replace(COALESCE(h, 'Null'), '[^A-Za-z0-9_]', '_', 'g')`, then `op: sql`: `PIVOT self ON h USING SUM(v) GROUP BY k ORDER BY k`. The new columns come in code-point order; Alteryx uses [dictionary order](#dictionary-order) (`apr` before `Mar`, `a9` before `a10`): list them in a `select` when that matters and the headers are fixed (a `select` silently drops a new one). Headers that differ only by case are one column: `lower()` them if the data has both |
 | Transpose | `op: unpivot`, `id_columns`, `value_columns`, `var_name: Name`, `value_name: Value`; when the row order matters (Alteryx goes record by record, fields in their order), number the rows straight after it, `{op: surrogate_key, column: _field}`, and sort by the record's `_row`, then `_field`. Never by `Name` |
 | Text To Columns | To rows: `SELECT * REPLACE (unnest(COALESCE(string_split(f, '\|'), [NULL])) AS f), generate_subscripts(COALESCE(string_split(f, '\|'), [NULL]), 1) AS _part FROM self ORDER BY _row, _part` (the plain `unnest` loses rows whose field is Null). To N columns: `string_split(f, ',')[1]`, `[2]`, ... and `NULLIF(array_to_string(string_split(f, ',')[N:], ','), '')` for the last, which keeps the rest. Several delimiter characters: `string_split_regex(f, '[,;]')` |
 | RegEx tool, Tokenize | To rows, one match per row: `unnest(regexp_extract_all(s, 'p', 0, 'i'))` with `generate_subscripts` for the order (group 1 when the pattern has a group); one character per row (`.`): `unnest(string_split(s, ''))`. To columns: `regexp_extract_all(s, 'p')[1]`, `[2]`, ... |
@@ -107,6 +108,24 @@ A data step is `{id, source, operations}`; `source: {kind: ref, ref: <id>}` star
 | Test, Message with an error | `op: lookup` that counts, `op: if`, `op: fail` |
 | Run Command that copies files | `object_store_copy_asset` upstream |
 | Browse | Nothing |
+
+## Dictionary order
+
+The sort key for a text field `f`, as `op: sql`. It gives the order of `ax.dict_key` (compared on 400 random lists with digits, punctuation, accents and mixed case):
+
+```yaml
+- op: sql                                             # 8 Sort: Name ascending, locale 1033
+  sql: |
+    SELECT * FROM self ORDER BY
+      list_transform(regexp_extract_all(Name, '[0-9]+|[^0-9]'), lambda p: CASE
+        WHEN p ~ '[0-9]+' THEN '1' || lpad(p, 20, '0')
+        WHEN lower(p) = upper(p) THEN '0' || p
+        WHEN p = lower(p) THEN '2' || p || '0'
+        ELSE '2' || lower(p) || '1' END) ASC NULLS FIRST,
+      _row
+```
+
+One such key per text field, in the tool's order; number and date fields go in as they are. `_row` is the input order (a `surrogate_key` before it). Number the rows again after the sort when a later tool reads their order.
 
 ## Iterative macro as a loop
 
@@ -176,13 +195,13 @@ Someone who knows the workflow should find its tools again in Dagster:
 A function in the workflow's own module takes a step's rows as a pandas DataFrame and returns one; later steps read it like any other:
 
 ```yaml
-    - {name: sorted_names, op: call_python, function: "shop.defs.stock_report.python.job:dictionary_order", input: stock_lines, args: [Name]}
-    - {id: names, source: {kind: ref, ref: sorted_names}, operations: []}
+    - {name: clean_names, op: call_python, function: "shop.defs.stock_report.python.job:drop_suffix", input: stock_lines, args: [Name]}
+    - {id: names, source: {kind: ref, ref: clean_names}, operations: []}
 ```
 
 ```python
-def dictionary_order(df, column):                         # 8 Sort: dictionary order, digits inside the text
-    return df.sort_values(column, key=lambda s: s.map(ax.dict_key), kind="stable", ignore_index=True)
+def drop_suffix(df, column):                              # 8 Formula: a pattern with lookahead, which SQL has not
+    return df.assign(**{column: df[column].map(lambda s: ax.regex_replace(s, r"-(?=\d+$).*", ""))})
 ```
 
 `inputs: {left: <step>, right: <step>}` passes several by name; give the other values as `kwargs: {column: Name}` then, because `args` are positional and would land on the first frame. Add one `fallback` line per `call_python` to the decision record, with the reason.
