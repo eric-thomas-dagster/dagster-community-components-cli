@@ -253,7 +253,7 @@ Spatial objects are GeoJSON text in WGS84 longitude/latitude. Shapefiles are rea
 | `ST_CreatePoint(x, y)`, `ST_CreateLine(...)` | point at (lon, lat); a line through the points in order |
 | `ST_Cut(a, b)` | read as b minus a (UNCONFIRMED direction) |
 | Create Points | a point per record from X (lon) and Y (lat), appended as `Centroid` |
-| Spatial Info | appends one field per item; area as `AreaSqMi` (`AreaSqKm` by analogy, UNCONFIRMED) |
+| Spatial Info | appends one field per item; area as `AreaSqMi` (`AreaSqKm` by analogy, UNCONFIRMED). **`LengthMi` is not the ellipsoid length**: it is the great-circle (haversine) length on a sphere of radius 3956.5625 miles, which gives all 7 lengths saved in Weekly Challenge 6 to 12 digits, while the ellipsoid is about 0.3% longer |
 | Spatial Match | anchors Matched / Unmatched; target fields then universe fields, then the grid; Null objects match nothing |
 | Find Nearest | the N nearest universe objects within a maximum distance by geodesic distance, ties in universe order; Matched / Unmatched |
 | Spatial Process | intersection of two objects of a record appended as `SpatialObj_Process`; an empty result is Null; other actions: stub |
