@@ -152,17 +152,17 @@ A string that starts with `@` (not `@@`) or contains `@{...}` is an expression, 
 | `variables('v')` | `vars["v"]` |
 | `activity('A').output.x` | `outputs["A"]["x"]` (the value A's function returned); `activity('A').status` → `status["A"]`; `.error.message` → `str(errors["A"])` |
 | `item()` | the loop variable |
-| `@{expr}` inside text | an f-string over `adf_str(value)` (a bare f-string writes `True` and `None` where ADF writes `true` and an empty string: expressions.md) |
+| `@{expr}` inside text | an f-string over `adf_str(value)` (a bare f-string writes `None` and a Python repr where ADF writes an empty string and JSON; ADF does write `True`: expressions.md) |
 | `concat`, `replace`, `split`, `join`, `toLower`, `toUpper`, `trim`, `substring(s, start, len)`, `indexOf`, `length`, `empty`, `first`, `last`, `coalesce`, `createArray`, `union`, `take`, `skip`, `range(start, count)` | the Python equivalents. *Documented*: `contains` and `replace` are case-sensitive; `startsWith`, `endsWith` and `indexOf` are not |
 | `equals`, `not`, `and`, `or`, `if`, `greater`, `greaterOrEquals`, `less`, `lessOrEquals` | operators |
-| `add`, `sub`, `mul`, `div` (integer division on integers), `mod`, `min`, `max` | operators; `div(7, 2)` is 3 |
-| `string`, `int`, `float`, `bool`, `json`, `base64`, `base64ToString`, `uriComponent`, `guid` | `adf_str` (not `str`), `int`, `float`, a bool parse (`'true'` ignoring case), `json.loads`, `base64`, `urllib.parse.quote(s, safe="")`, `uuid.uuid4()` |
+| `add`, `sub`, `mul`, `div` (integer division on integers), `mod`, `min`, `max` | operators; `div(7, 2)` is 3, and negatives cut toward zero: `div(-7, 2)` is -3 and `mod(-7, 3)` is -1 (not `//` and `%`) |
+| `string`, `int`, `float`, `bool`, `json`, `base64`, `base64ToString`, `uriComponent`, `guid` | `adf_str` (not `str`), `int`, `float`, a bool parse (`'true'` / `'false'` ignoring case, else an error), `json.loads`, `base64`, `urllib.parse.quote(s, safe="")`, `uuid.uuid4()` |
 | `utcnow()` | `datetime.now(timezone.utc)` (better: the trigger time above, so reruns are stable) |
-| `formatDateTime(t, 'yyyy-MM-dd')` | `net_format(parse_dt(t), 'yyyy-MM-dd')` from expressions.md (.NET custom and standard formats; the default `o` has seven fractional digits). Date functions return text, not datetimes |
+| `formatDateTime(t, 'yyyy-MM-dd')` | `adf_date(t, 'yyyy-MM-dd')` from expressions.md (.NET custom and standard formats; the default `o` has seven fractional digits). Date functions return text, not datetimes |
 | `addDays`, `addHours`, `addMinutes`, `addSeconds`, `addToTime`, `subtractFromTime`, `startOfDay`, `startOfHour`, `startOfMonth`, `dayOfMonth`, `dayOfYear` | `timedelta` / `replace`; `dayOfWeek` counts Sunday as 0 (`(d.weekday() + 1) % 7`) |
 | `convertFromUtc`, `convertTimeZone` with a Windows zone | `zoneinfo.ZoneInfo` after mapping the name (mapping.md); JUDG |
 | `xml`, `xpath`, binary conversions | JUDG: no stub-free translation; defer or port by hand |
 
 Date functions in ADF work in UTC; keep it.
 
-**More detail** in [expressions.md](expressions.md): each activity's output shape (what `activity('X').output...` reads), how ADF turns `true`, `null` and objects into text (unlike Python's `str()`), the functions and system variables not listed here, .NET date formats, and a copy-in helper module (`adf_str`, `parse_dt`, `net_format`).
+**More detail** in [expressions.md](expressions.md): each activity's output shape (what `activity('X').output...` reads), how ADF turns `null`, numbers and objects into text (unlike Python's `str()`), the functions and system variables not listed here, .NET date formats, and a copy-in helper module (`adf_str`, `parse_dt`, `net_format`, `adf_date`).
