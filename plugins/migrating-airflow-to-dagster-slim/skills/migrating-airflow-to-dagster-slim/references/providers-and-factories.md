@@ -62,6 +62,7 @@ Two shapes:
 | `BigQueryCreateEmptyDatasetOperator`, `...DeleteDatasetOperator`, `...CreateEmptyTableOperator`, `...DeleteTableOperator`, `BigQueryValueCheckOperator` | `bigquery_ddl_resource` | resource |
 | `BigQueryInsertJobOperator` | `bigquery_resource` | resource, the job config run in an asset. A plain query job (`configuration.query`): `bigquery_query_asset` (`query`, `query_params`, `location`, `destination_table`, `write_disposition`); set `use_legacy_sql` from `configuration.query.useLegacySql`: the BigQuery API treats an unset value as legacy SQL, the component as standard SQL |
 | `GCSToBigQueryOperator`, `GoogleCloudStorageToBigQueryOperator` | `bigquery_load_from_gcs_asset` | asset component (`source_uris`, `destination_table_id`, `format`, `write_disposition`, `location`, `cluster_fields`). `schema_fields`: copy them whole into `table_schema`, with `description`, `mode` and nested `fields`, and set `autodetect: false`. CSV: `skip_leading_rows`, `csv_field_delimiter`, `csv_quote`, `csv_allow_quoted_newlines`, `csv_allow_jagged_rows`, `csv_null_marker`, `csv_encoding`; also `ignore_unknown_values`, `max_bad_records`, `schema_update_options`. `{{ ds }}` in `source_objects` or the table: daily partitions and `{partition_key}`; `table${{ ds_nodash }}` is `table${partition_id}`. Library before 0.10.353: a load with `table_schema` fails, and there are no partitions. `time_partitioning` is `table_partition_field` and `table_partition_type` |
+| `BigQueryCreateExternalTableOperator`, `GCSToBigQueryOperator(external_table=True)`, `BigQueryCreateTableOperator` with `externalDataConfiguration` | `bigquery_load_from_gcs_asset` | asset component with `external_table: true` (library 0.10.353+; check the schema). Hive options are `hive_partition_mode`, `hive_partition_prefix` and `require_partition_filter`; a dataset made first is `create_dataset`; a query run afterwards is `post_sql` |
 | `BigQueryTableExistenceSensor` | `bigquery_resource` | resource inside a poll loop or `wait_until_asset` `callable` |
 | `DataflowTemplatedJobStartOperator`, `DataflowStartFlexTemplateOperator` | `dataflow_resource` | resource: launch the template and poll to completion |
 | `GCSCreateBucketOperator`, `GCSDeleteBucketOperator` | `gcs_object_resource` | resource: `create_bucket` / `ensure_bucket`, `delete_bucket` |
@@ -171,10 +172,13 @@ All on `databricks_resource` (`databricks_sql_resource` for SQL). The job keeps 
 
 ## Custom operators
 
-A `BaseOperator` subclass in `plugins/` or `dags/`:
+A `BaseOperator` subclass in `plugins/` or `dags/`. First read what `execute` does, without the class around it: many house operators are a thin wrapper round one provider call (create an external table, copy files, run a query, start a pod, post a message). **When a registry component does the same, use the component** and turn the operator's own defaults into its fields; the class then disappears. One wrapper can stand for hundreds of tasks, so check the most used operators first. Say per operator in the log which component replaced it, or what it does that none can.
+
+Only an operator with logic of its own (parsing, a house API) is copied:
 
 - Its `execute(self, context)` body becomes a plain function; `self.<arg>` become parameters (or a `dg.Config`); `template_fields` are rendered from the partition key or config, never left as Jinja.
 - Hooks inside it become resources as above.
+- Name the real function in `callable_path`, one per kind of work. No general `run_operator(class_name, settings)` with a stand-in for Airflow behind it: every step then looks the same on the graph, and Airflow's runtime lives on in the project.
 - If several DAGs use it with different arguments, make it a component (`dg scaffold component <Name>`): the operator's constructor arguments become the component's fields, and each use becomes a `defs.yaml`.
 - `on_kill`, `pre_execute` and `post_execute` need a decision-record line: they have no direct counterpart (use `try/finally` in the step, or hooks).
 
