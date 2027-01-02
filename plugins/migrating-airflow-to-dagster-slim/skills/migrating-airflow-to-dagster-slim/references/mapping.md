@@ -108,7 +108,7 @@ For provider operators, look first in [providers-and-factories.md](providers-and
 | `pool`, `pool_slots` | `pool="<name>"` on the asset or op (not on a `graph_asset`: put it on its ops); limit via `dagster instance concurrency set` | MECH | `pool_slots > 1` and per-run limits have no one-to-one form |
 | `max_active_tis_per_dag` | A pool of that size for the task | JUDG | Shared by every run |
 | `max_active_tis_per_dagrun`, DAG `max_active_tasks` | Executor `tag_concurrency_limits` (multiprocess executor) on a tag the step carries, within one run; or the executor's `max_concurrent` for the whole run | JUDG | Per run, unlike a pool |
-| `execution_timeout` | A deadline in the step (`signal.alarm`, a subprocess `timeout=`, the client's timeout) | MECH | |
+| `execution_timeout` | `timeout_seconds` on a component, `execution_timeout_seconds` on a `task_graph_job` step; in module style a deadline in the step (`signal.alarm`, a subprocess `timeout=`, the client's timeout) | MECH | |
 | `sla`, `sla_miss_callback` | `freshness_policy` on the asset; the callback becomes an alert on freshness | JUDG | SLA measures from the scheduled start; freshness from the last materialization |
 | XCom return value / TaskFlow argument | The asset's return value, read downstream as an input (IO manager) | MECH | |
 | XCom pushed under a key | Return a dict keyed by those names, or materialization metadata for small observability values | JUDG | JSON values; keep large or sensitive values out of metadata |
