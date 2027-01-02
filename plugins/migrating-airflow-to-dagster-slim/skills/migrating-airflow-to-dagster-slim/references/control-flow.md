@@ -357,7 +357,7 @@ Header: `<task>: replaced by asset `<key>`; pool `<name>``. Record: `- pools: pr
 ## Timeouts and SLAs
 
 - `dagrun_timeout`: run tag `dagster/max_runtime` (seconds) in `tags=` of the job (not `op_tags`). Enforced only with run monitoring enabled in the deployment: say so.
-- `execution_timeout` of a task: `timeout_seconds` on a component that has it, `execution_timeout_seconds` on a `task_graph_job` step (Python steps too from library 0.10.353). In your own code: a deadline (a subprocess `timeout=`, a client timeout, `signal.alarm`).
+- `execution_timeout` of a task: `timeout_seconds` on a component that has it, `execution_timeout_seconds` on a `task_graph_job` step (Python steps too from library 0.10.354). In your own code: a deadline (a subprocess `timeout=`, a client timeout, `signal.alarm`).
 - `sla`: `freshness_policy=dg.FreshnessPolicy.time_window(fail_window=...)`. SLA measures from the scheduled start, freshness from the data's age: not the same.
 
 Record: `- timeouts/sla: preserved` or `not preserved: <why>`.
